@@ -83,6 +83,10 @@ usage generate completion zsh todo-curator --usage-cmd "todo-curator --usage-spe
 
 Supported shells include bash, zsh, fish, PowerShell, and nushell.
 
+## Logging
+
+Logs go to stderr; set `RUST_LOG` (e.g. `RUST_LOG=info`) to see more than errors.
+
 ## Integration with CI/CD
 
 ### GitHub Actions
