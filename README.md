@@ -85,7 +85,7 @@ Supported shells include bash, zsh, fish, PowerShell, and nushell.
 
 ## Logging
 
-Logs go to stderr; set `RUST_LOG` (e.g. `RUST_LOG=info`) to see more than errors.
+Logs go to stderr at INFO level by default; set `RUST_LOG` (e.g. `RUST_LOG=debug`) to change it.
 
 ## Integration with CI/CD
 
