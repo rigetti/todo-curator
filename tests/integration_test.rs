@@ -1522,7 +1522,7 @@ fn test_simplify_url_without_detected_project_keeps_project_path() {
 }
 
 #[test_log::test]
-fn test_simplify_url_rejects_unrecognized_urls_atomically() {
+fn test_simplify_url_reports_unrecognized_urls_but_prints_the_rest() {
     let output = run_simplify_url(
         &[
             "https://gitlab.com/foo/bar/-/issues/9",
@@ -1532,8 +1532,8 @@ fn test_simplify_url_rejects_unrecognized_urls_atomically() {
         None,
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "STDERR:\n{stderr}");
-    assert_eq!(output.stdout, b"", "no partial stdout on failure");
+    assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "foo/bar#9\n");
     assert!(stderr.contains("https://example.com/not/a/reference"));
     assert!(stderr.contains("https://github.com/foo/bar/pull/7/files"));
     assert!(!stderr.contains("unrecognized subcommand"));
