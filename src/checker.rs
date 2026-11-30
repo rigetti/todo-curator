@@ -66,9 +66,17 @@ struct GitLabIssue {
 
 #[derive(Debug, Deserialize)]
 struct GitLabMergeRequest {
+    iid: u32,
     title: String,
     state: MergeRequestState,
     description: Option<String>,
+}
+
+/// The merge request for the current branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CurrentMrInfo {
+    pub iid: u32,
+    pub closing_issues: Vec<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -864,13 +872,13 @@ impl StatusChecker {
         Some(branch)
     }
 
-    pub async fn get_current_mr_issues(&self, project: &str) -> Result<Vec<u32>> {
+    pub async fn get_current_mr(&self, project: &str) -> Result<Option<CurrentMrInfo>> {
         let Some(client) = self.gitlab_client.as_ref() else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
 
         let Some(branch) = Self::current_branch_name() else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
 
         // Find MR for this branch
@@ -883,11 +891,11 @@ impl StatusChecker {
 
         let mrs: Vec<GitLabMergeRequest> = match endpoint.query_async(client).await {
             Ok(mrs) => mrs,
-            Err(_) => return Ok(Vec::new()),
+            Err(_) => return Ok(None),
         };
 
         if mrs.is_empty() {
-            return Ok(Vec::new());
+            return Ok(None);
         }
 
         // Get the first MR and extract issue numbers from description
@@ -903,7 +911,25 @@ impl StatusChecker {
             .filter_map(|m| m.as_str().parse::<u32>().ok())
             .collect();
 
-        Ok(issues)
+        Ok(Some(CurrentMrInfo {
+            iid: mr.iid,
+            closing_issues: issues,
+        }))
+    }
+
+    /// Number of the pull request that triggered the current GitHub Actions run, if any.
+    #[must_use]
+    pub fn current_github_pr_number() -> Option<u32> {
+        Self::parse_github_pr_ref(&Self::env_var("GITHUB_REF")?)
+    }
+
+    fn parse_github_pr_ref(github_ref: &str) -> Option<u32> {
+        github_ref
+            .strip_prefix("refs/pull/")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()
     }
 
     /// Helper function for the common case when using `jj`:
@@ -1089,6 +1115,15 @@ mod tests {
     fn env_token_absent_without_any_token_var() {
         assert_eq!(token(&[]), None);
         assert_eq!(token(&[("GITLAB_TOKEN_TYPE", "job")]), None);
+    }
+
+    #[test]
+    fn parses_pr_number_from_github_ref() {
+        assert_eq!(
+            StatusChecker::parse_github_pr_ref("refs/pull/12/merge"),
+            Some(12)
+        );
+        assert_eq!(StatusChecker::parse_github_pr_ref("refs/heads/main"), None);
     }
 
     #[test]
