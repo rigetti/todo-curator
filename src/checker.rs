@@ -72,7 +72,16 @@ struct GitLabMergeRequest {
     description: Option<String>,
 }
 
-/// The merge request for the current branch.
+const GITHUB_CLOSING_ISSUES_QUERY: &str =
+    "query($owner: String!, $name: String!, $number: Int!) { \
+    repository(owner: $owner, name: $name) { \
+        pullRequest(number: $number) { \
+            closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } } \
+        } \
+    } \
+}";
+
+/// The merge request or pull request under check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentMrInfo {
     pub iid: u32,
@@ -917,6 +926,64 @@ impl StatusChecker {
         }))
     }
 
+    /// Number of the pull request that triggered the current GitHub Actions run, if any.
+    #[must_use]
+    pub fn current_github_pr_number() -> Option<u32> {
+        Self::parse_github_pr_ref(&Self::env_var("GITHUB_REF")?)
+    }
+
+    fn parse_github_pr_ref(github_ref: &str) -> Option<u32> {
+        github_ref
+            .strip_prefix("refs/pull/")?
+            .split('/')
+            .next()?
+            .parse()
+            .ok()
+    }
+
+    /// Issues in `repo` that pull request `number` will close, per GitHub's `closingIssuesReferences`.
+    pub async fn get_github_pr(&self, repo: &str, number: u32) -> Result<Option<CurrentMrInfo>> {
+        let Some(client) = self.github_client.as_ref() else {
+            return Ok(None);
+        };
+        let (owner, name) = repo
+            .split_once('/')
+            .with_context(|| format!("invalid GitHub repository `{repo}`"))?;
+
+        let query = serde_json::json!({
+            "query": GITHUB_CLOSING_ISSUES_QUERY,
+            "variables": { "owner": owner, "name": name, "number": number },
+        });
+        let response: serde_json::Value = client
+            .graphql(&query)
+            .await
+            .context("GitHub GraphQL request failed")?;
+
+        Ok(Self::parse_github_closing_issues(&response, repo, number))
+    }
+
+    fn parse_github_closing_issues(
+        response: &serde_json::Value,
+        repo: &str,
+        number: u32,
+    ) -> Option<CurrentMrInfo> {
+        let pr = response.pointer("/data/repository/pullRequest")?;
+        let nodes = pr.pointer("/closingIssuesReferences/nodes")?.as_array()?;
+        let closing_issues = nodes
+            .iter()
+            .filter(|node| {
+                node.pointer("/repository/nameWithOwner")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(repo))
+            })
+            .filter_map(|node| node.get("number")?.as_u64()?.try_into().ok())
+            .collect();
+        Some(CurrentMrInfo {
+            iid: number,
+            closing_issues,
+        })
+    }
+
     /// Helper function for the common case when using `jj`:
     /// `git` is in headless mode, but the `HEAD` reference points to the branch we care about.
     fn find_branch_pointing_at_head(repo: &gix::Repository) -> Result<Option<String>> {
@@ -1100,6 +1167,32 @@ mod tests {
     fn env_token_absent_without_any_token_var() {
         assert_eq!(token(&[]), None);
         assert_eq!(token(&[("GITLAB_TOKEN_TYPE", "job")]), None);
+    }
+
+    #[test]
+    fn parses_pr_number_from_github_ref() {
+        assert_eq!(
+            StatusChecker::parse_github_pr_ref("refs/pull/12/merge"),
+            Some(12)
+        );
+        assert_eq!(StatusChecker::parse_github_pr_ref("refs/heads/main"), None);
+    }
+
+    #[test]
+    fn parses_closing_issues_in_the_same_repo_only() {
+        let response = json!({"data": {"repository": {"pullRequest": {
+            "closingIssuesReferences": {"nodes": [
+                {"number": 1, "repository": {"nameWithOwner": "Rigetti/Todo-Curator"}},
+                {"number": 7, "repository": {"nameWithOwner": "rigetti/other"}},
+            ]}
+        }}}});
+        assert_eq!(
+            StatusChecker::parse_github_closing_issues(&response, "rigetti/todo-curator", 72),
+            Some(CurrentMrInfo {
+                iid: 72,
+                closing_issues: vec![1]
+            })
+        );
     }
 
     #[test]

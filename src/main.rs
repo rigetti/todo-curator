@@ -466,8 +466,22 @@ async fn find_mr_todos(
                 Some(&current),
             ))
         }
-        ProjectDetection::GitHub(_) => {
-            anyhow::bail!("GitHub PR TODO checking not yet implemented")
+        ProjectDetection::GitHub(repo) => {
+            let Some(number) = StatusChecker::current_github_pr_number() else {
+                return Ok(Vec::new());
+            };
+            let Some(pr) = checker.get_github_pr(repo, number).await? else {
+                return Ok(Vec::new());
+            };
+            let current = CurrentMr::GitHub {
+                repo: repo.clone(),
+                number: pr.iid,
+            };
+            Ok(match_mr_todos(
+                references,
+                &pr.closing_issues,
+                Some(&current),
+            ))
         }
         ProjectDetection::None => {
             anyhow::bail!(
@@ -479,6 +493,7 @@ async fn find_mr_todos(
 
 enum CurrentMr {
     GitLab { project: String, iid: u32 },
+    GitHub { repo: String, number: u32 },
 }
 
 impl CurrentMr {
@@ -491,6 +506,40 @@ impl CurrentMr {
                     number,
                 },
             ) => number == iid && ref_project.as_ref().is_none_or(|p| p == project),
+            (
+                Self::GitHub { repo, number },
+                TodoReferenceKind::GitHubPr {
+                    repo: ref_repo,
+                    number: ref_number,
+                },
+            ) => ref_number == number && ref_repo == repo,
+            (
+                Self::GitHub { repo, number },
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: ref_repo,
+                    number: ref_number,
+                },
+            ) => ref_number == number && ref_repo.as_ref().is_none_or(|r| r == repo),
+            _ => false,
+        }
+    }
+
+    fn closes(&self, kind: &TodoReferenceKind, issue: u32) -> bool {
+        match (self, kind) {
+            (
+                Self::GitLab { .. },
+                TodoReferenceKind::GitLabIssue {
+                    project: None,
+                    number,
+                },
+            ) => *number == issue,
+            (
+                Self::GitHub { repo, .. },
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: ref_repo,
+                    number,
+                },
+            ) => *number == issue && ref_repo.as_ref().is_none_or(|r| r == repo),
             _ => false,
         }
     }
@@ -502,17 +551,13 @@ fn match_mr_todos(
     current_mr: Option<&CurrentMr>,
 ) -> Vec<MergeRequestItem> {
     let mut items = Vec::new();
+    let Some(current) = current_mr else {
+        return items;
+    };
     for &issue_num in closing_issues {
         let matching_refs: Vec<_> = references
             .iter()
-            .filter(|r| match &r.kind {
-                TodoReferenceKind::GitLabIssue {
-                    project: None,
-                    number,
-                    ..
-                } => *number == issue_num,
-                _ => false,
-            })
+            .filter(|r| current.closes(&r.kind, issue_num))
             .cloned()
             .collect();
 
@@ -524,7 +569,7 @@ fn match_mr_todos(
         }
     }
 
-    if let Some(current) = current_mr {
+    {
         let self_refs: Vec<_> = references
             .iter()
             .filter(|r| current.is_referenced_by(&r.kind))
@@ -661,5 +706,105 @@ mod tests {
             .map(|r| r.original_reference.as_str())
             .collect();
         assert_eq!(reported, ["!685"]);
+    }
+
+    fn github_ref(kind: TodoReferenceKind, original: &str) -> TodoReference {
+        TodoReference::new(kind, "// TODO: remove", "src/lib.rs", 1, original, None)
+    }
+
+    #[test]
+    fn todo_referencing_the_current_github_pr_is_reported() {
+        let repo = "rigetti/proj".to_string();
+        let references: HashSet<_> = [
+            github_ref(
+                TodoReferenceKind::GitHubPr {
+                    repo: repo.clone(),
+                    number: 12,
+                },
+                "rigetti/proj#12",
+            ),
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: None,
+                    number: 12,
+                },
+                "#12",
+            ),
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: Some(repo.clone()),
+                    number: 12,
+                },
+                "rigetti/proj#12 (shorthand)",
+            ),
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: None,
+                    number: 13,
+                },
+                "#13",
+            ),
+            github_ref(
+                TodoReferenceKind::GitHubPr {
+                    repo: "rigetti/other".to_string(),
+                    number: 12,
+                },
+                "rigetti/other#12",
+            ),
+        ]
+        .into();
+
+        let current = CurrentMr::GitHub { repo, number: 12 };
+        let found = match_mr_todos(&references, &[], Some(&current));
+
+        let mut reported: Vec<_> = found
+            .iter()
+            .flat_map(|item| item.references())
+            .map(|r| r.original_reference.as_str())
+            .collect();
+        reported.sort_unstable();
+        assert_eq!(
+            reported,
+            ["#12", "rigetti/proj#12", "rigetti/proj#12 (shorthand)"]
+        );
+    }
+
+    #[test]
+    fn todo_referencing_an_issue_closed_by_the_github_pr_is_reported() {
+        let repo = "rigetti/proj".to_string();
+        let references: HashSet<_> = [
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: None,
+                    number: 5,
+                },
+                "#5",
+            ),
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: Some("rigetti/other".to_string()),
+                    number: 5,
+                },
+                "rigetti/other#5",
+            ),
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: None,
+                    number: 6,
+                },
+                "#6",
+            ),
+        ]
+        .into();
+
+        let current = CurrentMr::GitHub { repo, number: 12 };
+        let found = match_mr_todos(&references, &[5], Some(&current));
+
+        assert_eq!(found.len(), 1);
+        assert!(matches!(
+            &found[0],
+            MergeRequestItem::ClosingIssue { issue_number: 5, references }
+                if references.len() == 1 && references[0].original_reference == "#5"
+        ));
     }
 }
