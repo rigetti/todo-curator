@@ -917,21 +917,6 @@ impl StatusChecker {
         }))
     }
 
-    /// Number of the pull request that triggered the current GitHub Actions run, if any.
-    #[must_use]
-    pub fn current_github_pr_number() -> Option<u32> {
-        Self::parse_github_pr_ref(&Self::env_var("GITHUB_REF")?)
-    }
-
-    fn parse_github_pr_ref(github_ref: &str) -> Option<u32> {
-        github_ref
-            .strip_prefix("refs/pull/")?
-            .split('/')
-            .next()?
-            .parse()
-            .ok()
-    }
-
     /// Helper function for the common case when using `jj`:
     /// `git` is in headless mode, but the `HEAD` reference points to the branch we care about.
     fn find_branch_pointing_at_head(repo: &gix::Repository) -> Result<Option<String>> {
@@ -1115,15 +1100,6 @@ mod tests {
     fn env_token_absent_without_any_token_var() {
         assert_eq!(token(&[]), None);
         assert_eq!(token(&[("GITLAB_TOKEN_TYPE", "job")]), None);
-    }
-
-    #[test]
-    fn parses_pr_number_from_github_ref() {
-        assert_eq!(
-            StatusChecker::parse_github_pr_ref("refs/pull/12/merge"),
-            Some(12)
-        );
-        assert_eq!(StatusChecker::parse_github_pr_ref("refs/heads/main"), None);
     }
 
     #[test]
