@@ -757,3 +757,22 @@ async fn test_nonexistent_gitlab_group_work_item() {
         result
     );
 }
+
+/// Draft PR #72 is permanently open and its description says "Closes #1".
+#[tokio::test]
+#[cfg(feature = "test-integration-github")]
+async fn test_github_pr_closing_issues() {
+    let _gh_token = std::env::var("GITHUB_TOKEN").expect("GITHUB_TOKEN must be set for this test");
+
+    let checker = StatusChecker::new()
+        .await
+        .expect("Failed to initialize status checker");
+    let pr = checker
+        .get_github_pr("rigetti/todo-curator", 72)
+        .await
+        .expect("Failed to query GitHub")
+        .expect("PR #72 should exist");
+
+    assert_eq!(pr.iid, 72);
+    assert_eq!(pr.closing_issues, vec![1]);
+}
