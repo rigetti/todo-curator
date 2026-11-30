@@ -881,6 +881,9 @@ impl StatusChecker {
         Some(branch)
     }
 
+    /// Gets the current MR (or PR) and an any issues marked for closure when it is merged.
+    ///
+    /// `Ok(None)` means that the current workspace head is not a branch with an open MR.
     pub async fn get_current_mr(&self, project: &str) -> Result<Option<CurrentMrInfo>> {
         let Some(client) = self.gitlab_client.as_ref() else {
             return Ok(None);
