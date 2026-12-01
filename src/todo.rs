@@ -206,7 +206,7 @@ pub struct TodoExtractor {
 
 fn local_gitlab_issue_pattern() -> Pattern {
     // Local GitLab issues: #123
-    // TODO(#6): support local GitHub issues and PRs
+    // TODO(#5): support local GitHub issues and PRs
     (
         Regex::new(r"^#(\d+)$").unwrap(),
         Box::new(
@@ -316,7 +316,7 @@ fn github_issue_url_pattern() -> Pattern {
                     caps.get(0)?.as_str(),
                     // Always use github.com/ prefix: bare owner/repo#N or #N would
                     // be misinterpreted as GitLab refs by the parser.
-                    // TODO(#6): support GitHub "short" refs
+                    // TODO(#5): support GitHub "short" refs
                     Some(format!("github.com/{repo}#{number}")),
                 ))
             },
@@ -351,7 +351,7 @@ fn github_issue_shorthand_pattern() -> Pattern {
 fn gitlab_issue_rendered_pattern() -> Pattern {
     // GitLab issues in rendered format: group/subgroup/repo#123
     // NOTE: This must come AFTER GitHub patterns to avoid misclassifying github.com URLs
-    // TODO(#6): support GitHub issues and PRs
+    // TODO(#5): support GitHub issues and PRs
     (
         Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)#(\d+)$").unwrap(),
         Box::new(
