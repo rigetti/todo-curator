@@ -111,6 +111,26 @@ enum Commands {
         urls: Vec<String>,
     },
 
+    #[command(
+        about = "Print the full URL of each reference, the inverse of simplify-url",
+        long_about = "Print the full URL of each reference, the inverse of simplify-url.\n\n\
+            Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
+            References that cannot be resolved are reported on stderr, and the exit code is the number of failures."
+    )]
+    ExpandUrls {
+        #[arg(
+            short,
+            long,
+            default_value = ".",
+            env = "TODO_CURATOR_PATH",
+            help = "Path used to detect the current project"
+        )]
+        path: PathBuf,
+
+        #[arg(required = true, value_name = "REFS")]
+        references: Vec<String>,
+    },
+
     #[command(about = "Validate that both GitHub and GitLab clients initialize")]
     ValidateAuth,
 }
@@ -148,6 +168,10 @@ async fn main() -> Result<()> {
         }
         Commands::SimplifyUrl { path, urls } => {
             run_simplify_url(&path, &urls);
+            return Ok(());
+        }
+        Commands::ExpandUrls { path, references } => {
+            run_expand_urls(&path, &references);
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -194,6 +218,23 @@ fn run_simplify_url(path: &std::path::Path, urls: &[String]) {
     }
 
     process::exit(unrecognized.len().try_into().unwrap_or(1));
+}
+
+fn run_expand_urls(path: &std::path::Path, references: &[String]) {
+    let project_detection = StatusChecker::detect_project(path);
+    let extractor = TodoExtractor::new();
+
+    let (expanded, unresolved) = extractor.expand_urls(references, &project_detection);
+
+    for reference in &unresolved {
+        eprintln!("error: not a resolvable reference: {reference:?}");
+    }
+
+    for url in expanded {
+        println!("{url}");
+    }
+
+    process::exit(unresolved.len().try_into().unwrap_or(1));
 }
 
 async fn authenticated_checker() -> Result<StatusChecker> {
