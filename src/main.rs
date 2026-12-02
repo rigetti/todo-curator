@@ -113,13 +113,13 @@ enum Commands {
     },
 
     #[command(
-        alias = "expand-url",
+        alias = "expand-ref",
         about = "Print the full URL of each reference, the inverse of simplify-urls",
         long_about = "Print the full URL of each reference, the inverse of simplify-urls.\n\n\
             Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
             References that cannot be resolved are reported on stderr, and the exit code is the number of failures."
     )]
-    ExpandUrls {
+    ExpandRefs {
         #[arg(
             short,
             long,
@@ -172,8 +172,8 @@ async fn main() -> Result<()> {
             run_simplify_url(&path, &urls);
             return Ok(());
         }
-        Commands::ExpandUrls { path, references } => {
-            run_expand_urls(&path, &references);
+        Commands::ExpandRefs { path, references } => {
+            run_expand_refs(&path, &references);
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -222,11 +222,11 @@ fn run_simplify_url(path: &std::path::Path, urls: &[String]) {
     process::exit(unrecognized.len().try_into().unwrap_or(1));
 }
 
-fn run_expand_urls(path: &std::path::Path, references: &[String]) {
+fn run_expand_refs(path: &std::path::Path, references: &[String]) {
     let project_detection = StatusChecker::detect_project(path);
     let extractor = TodoExtractor::new();
 
-    let (expanded, unresolved) = extractor.expand_urls(references, &project_detection);
+    let (expanded, unresolved) = extractor.expand_refs(references, &project_detection);
 
     for reference in &unresolved {
         eprintln!("error: not a resolvable reference: {reference:?}");

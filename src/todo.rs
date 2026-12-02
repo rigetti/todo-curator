@@ -732,7 +732,7 @@ impl TodoExtractor {
 
     /// Returns the expanded URLs and the tokens that were not recognized or could not be resolved.
     #[must_use]
-    pub fn expand_urls<'a>(
+    pub fn expand_refs<'a>(
         &self,
         references: &'a [String],
         project_detection: &ProjectDetection,

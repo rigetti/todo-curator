@@ -1476,8 +1476,8 @@ fn run_simplify_url(urls: &[&str], project_path: Option<&str>) -> std::process::
     run_url_command("simplify-urls", urls, project_path)
 }
 
-fn run_expand_urls(refs: &[&str], project_path: Option<&str>) -> std::process::Output {
-    run_url_command("expand-urls", refs, project_path)
+fn run_expand_refs(refs: &[&str], project_path: Option<&str>) -> std::process::Output {
+    run_url_command("expand-refs", refs, project_path)
 }
 
 fn stdout_of(output: &std::process::Output) -> String {
@@ -1566,8 +1566,8 @@ fn test_simplify_url_requires_at_least_one_url() {
 }
 
 #[test_log::test]
-fn test_expand_urls_expands_qualified_references_in_order() {
-    let output = run_expand_urls(
+fn test_expand_refs_expands_qualified_references_in_order() {
+    let output = run_expand_refs(
         &[
             "foo/bar#9",
             "foo/bar!5",
@@ -1590,8 +1590,8 @@ fn test_expand_urls_expands_qualified_references_in_order() {
 }
 
 #[test_log::test]
-fn test_expand_urls_resolves_local_references_from_detected_project() {
-    let output = run_expand_urls(&["#9", "!5", "&3"], Some("foo/bar"));
+fn test_expand_refs_resolves_local_references_from_detected_project() {
+    let output = run_expand_refs(&["#9", "!5", "&3"], Some("foo/bar"));
     assert_eq!(
         stdout_of(&output),
         "https://gitlab.com/foo/bar/-/issues/9\n\
@@ -1601,8 +1601,8 @@ fn test_expand_urls_resolves_local_references_from_detected_project() {
 }
 
 #[test_log::test]
-fn test_expand_urls_reports_local_references_without_detected_project() {
-    let output = run_expand_urls(&["foo/bar#9", "#9", "!5"], None);
+fn test_expand_refs_reports_local_references_without_detected_project() {
+    let output = run_expand_refs(&["foo/bar#9", "#9", "!5"], None);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
@@ -1615,8 +1615,8 @@ fn test_expand_urls_reports_local_references_without_detected_project() {
 }
 
 #[test_log::test]
-fn test_expand_urls_normalizes_existing_urls() {
-    let output = run_expand_urls(
+fn test_expand_refs_normalizes_existing_urls() {
+    let output = run_expand_refs(
         &[
             "gitlab.com/foo/bar/-/issues/9",
             "https://github.com/foo/bar/pull/7",
@@ -1633,8 +1633,8 @@ fn test_expand_urls_normalizes_existing_urls() {
 }
 
 #[test_log::test]
-fn test_expand_urls_reports_unrecognized_references_but_prints_the_rest() {
-    let output = run_expand_urls(&["foo/bar#9", "not a ref", ""], None);
+fn test_expand_refs_reports_unrecognized_references_but_prints_the_rest() {
+    let output = run_expand_refs(&["foo/bar#9", "not a ref", ""], None);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
@@ -1645,14 +1645,14 @@ fn test_expand_urls_reports_unrecognized_references_but_prints_the_rest() {
 }
 
 #[test_log::test]
-fn test_expand_urls_requires_at_least_one_reference() {
-    let output = run_expand_urls(&[], None);
+fn test_expand_refs_requires_at_least_one_reference() {
+    let output = run_expand_refs(&[], None);
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("<REFS>"));
 }
 
 #[test_log::test]
-fn test_expand_urls_inverts_simplify_url() {
+fn test_expand_refs_inverts_simplify_url() {
     let urls = [
         "https://gitlab.com/foo/bar/-/issues/9",
         "https://gitlab.com/foo/bar/-/merge_requests/5",
@@ -1662,7 +1662,7 @@ fn test_expand_urls_inverts_simplify_url() {
     ];
     let simplified = stdout_of(&run_simplify_url(&urls, None));
     let simplified: Vec<&str> = simplified.lines().collect();
-    let expanded = stdout_of(&run_expand_urls(&simplified, None));
+    let expanded = stdout_of(&run_expand_refs(&simplified, None));
     assert_eq!(expanded.lines().collect::<Vec<_>>(), urls);
 }
 
@@ -1680,10 +1680,10 @@ fn test_simplify_url_is_an_alias_of_simplify_urls() {
 }
 
 #[test_log::test]
-fn test_expand_url_is_an_alias_of_expand_urls() {
+fn test_expand_ref_is_an_alias_of_expand_refs() {
     let args = ["#9", "not a ref"];
-    let canonical = run_url_command("expand-urls", &args, Some("foo/bar"));
-    let alias = run_url_command("expand-url", &args, Some("foo/bar"));
+    let canonical = run_url_command("expand-refs", &args, Some("foo/bar"));
+    let alias = run_url_command("expand-ref", &args, Some("foo/bar"));
     assert_eq!(
         String::from_utf8_lossy(&canonical.stdout),
         "https://gitlab.com/foo/bar/-/issues/9\n"
@@ -1693,7 +1693,7 @@ fn test_expand_url_is_an_alias_of_expand_urls() {
 }
 
 #[test_log::test]
-fn test_help_lists_only_the_plural_url_commands() {
+fn test_help_lists_only_the_plural_commands() {
     let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
         .arg("--help")
         .output()
@@ -1704,7 +1704,7 @@ fn test_help_lists_only_the_plural_url_commands() {
         .filter_map(|line| line.trim().split_whitespace().next())
         .collect();
     assert!(commands.contains(&"simplify-urls"), "{stdout}");
-    assert!(commands.contains(&"expand-urls"), "{stdout}");
+    assert!(commands.contains(&"expand-refs"), "{stdout}");
     assert!(!commands.contains(&"simplify-url"), "{stdout}");
-    assert!(!commands.contains(&"expand-url"), "{stdout}");
+    assert!(!commands.contains(&"expand-ref"), "{stdout}");
 }
