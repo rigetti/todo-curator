@@ -1473,7 +1473,7 @@ fn run_url_command(
 }
 
 fn run_simplify_url(urls: &[&str], project_path: Option<&str>) -> std::process::Output {
-    run_url_command("simplify-url", urls, project_path)
+    run_url_command("simplify-urls", urls, project_path)
 }
 
 fn run_expand_urls(refs: &[&str], project_path: Option<&str>) -> std::process::Output {
@@ -1664,4 +1664,47 @@ fn test_expand_urls_inverts_simplify_url() {
     let simplified: Vec<&str> = simplified.lines().collect();
     let expanded = stdout_of(&run_expand_urls(&simplified, None));
     assert_eq!(expanded.lines().collect::<Vec<_>>(), urls);
+}
+
+#[test_log::test]
+fn test_simplify_url_is_an_alias_of_simplify_urls() {
+    let args = [
+        "https://gitlab.com/foo/bar/-/issues/9",
+        "https://example.com/x",
+    ];
+    let canonical = run_url_command("simplify-urls", &args, Some("foo/bar"));
+    let alias = run_url_command("simplify-url", &args, Some("foo/bar"));
+    assert_eq!(String::from_utf8_lossy(&canonical.stdout), "#9\n");
+    assert_eq!(alias.status.code(), canonical.status.code());
+    assert_eq!(alias.stdout, canonical.stdout);
+}
+
+#[test_log::test]
+fn test_expand_url_is_an_alias_of_expand_urls() {
+    let args = ["#9", "not a ref"];
+    let canonical = run_url_command("expand-urls", &args, Some("foo/bar"));
+    let alias = run_url_command("expand-url", &args, Some("foo/bar"));
+    assert_eq!(
+        String::from_utf8_lossy(&canonical.stdout),
+        "https://gitlab.com/foo/bar/-/issues/9\n"
+    );
+    assert_eq!(alias.status.code(), canonical.status.code());
+    assert_eq!(alias.stdout, canonical.stdout);
+}
+
+#[test_log::test]
+fn test_help_lists_only_the_plural_url_commands() {
+    let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+        .arg("--help")
+        .output()
+        .expect("Failed to run todo-curator");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let commands: Vec<&str> = stdout
+        .lines()
+        .filter_map(|line| line.trim().split_whitespace().next())
+        .collect();
+    assert!(commands.contains(&"simplify-urls"), "{stdout}");
+    assert!(commands.contains(&"expand-urls"), "{stdout}");
+    assert!(!commands.contains(&"simplify-url"), "{stdout}");
+    assert!(!commands.contains(&"expand-url"), "{stdout}");
 }

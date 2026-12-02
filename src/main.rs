@@ -92,12 +92,13 @@ enum Commands {
     },
 
     #[command(
+        alias = "simplify-url",
         about = "Print the simplified form of each URL, as suggested by check-invalid",
         long_about = "Print the simplified form of each URL, as suggested by check-invalid.\n\n\
             URLs with no simplification are printed unchanged.\n\
-            If any URL is not a recognized reference, nothing is printed and the exit code is 1."
+            URLs that are not recognized references are reported on stderr, and the exit code is the number of failures."
     )]
-    SimplifyUrl {
+    SimplifyUrls {
         #[arg(
             short,
             long,
@@ -112,8 +113,9 @@ enum Commands {
     },
 
     #[command(
-        about = "Print the full URL of each reference, the inverse of simplify-url",
-        long_about = "Print the full URL of each reference, the inverse of simplify-url.\n\n\
+        alias = "expand-url",
+        about = "Print the full URL of each reference, the inverse of simplify-urls",
+        long_about = "Print the full URL of each reference, the inverse of simplify-urls.\n\n\
             Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
             References that cannot be resolved are reported on stderr, and the exit code is the number of failures."
     )]
@@ -166,7 +168,7 @@ async fn main() -> Result<()> {
             println!("Authentication validated for GitHub and GitLab.");
             return Ok(());
         }
-        Commands::SimplifyUrl { path, urls } => {
+        Commands::SimplifyUrls { path, urls } => {
             run_simplify_url(&path, &urls);
             return Ok(());
         }
