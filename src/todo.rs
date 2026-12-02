@@ -141,6 +141,45 @@ impl TodoReference {
         self.line_number
     }
 
+    /// The canonical `https://` URL of this reference.
+    ///
+    /// Local references (`#N`, `!N`, `&N`) are resolved against `project_detection`,
+    /// and yield `None` unless it is a GitLab project.
+    #[must_use]
+    pub fn expand_url(&self, project_detection: &ProjectDetection) -> Option<String> {
+        let local_project = || match project_detection {
+            ProjectDetection::GitLab(project) => Some(project.as_str()),
+            _ => None,
+        };
+        Some(match &self.kind {
+            TodoReferenceKind::GitLabIssue { project, number } => {
+                let project = project.as_deref().or_else(local_project)?;
+                format!("https://gitlab.com/{project}/-/issues/{number}")
+            }
+            TodoReferenceKind::GitLabMr { project, number } => {
+                let project = project.as_deref().or_else(local_project)?;
+                format!("https://gitlab.com/{project}/-/merge_requests/{number}")
+            }
+            TodoReferenceKind::GitLabEpic { group, number } => {
+                let group = match group {
+                    Some(group) => group.as_str(),
+                    None => local_project()?.rsplit_once('/')?.0,
+                };
+                format!("https://gitlab.com/groups/{group}/-/epics/{number}")
+            }
+            TodoReferenceKind::GitLabWorkItem { group, number } => {
+                format!("https://gitlab.com/groups/{group}/-/work_items/{number}")
+            }
+            TodoReferenceKind::GitHubIssueOrPr { repo, number } => {
+                let repo = repo.as_deref()?;
+                format!("https://github.com/{repo}/issues/{number}")
+            }
+            TodoReferenceKind::GitHubPr { repo, number } => {
+                format!("https://github.com/{repo}/pull/{number}")
+            }
+        })
+    }
+
     #[must_use]
     pub fn suggest_simplified_format(
         &self,
@@ -206,7 +245,7 @@ pub struct TodoExtractor {
 
 fn local_gitlab_issue_pattern() -> Pattern {
     // Local GitLab issues: #123
-    // TODO(#6): support local GitHub issues and PRs
+    // TODO(#5): support local GitHub issues and PRs
     (
         Regex::new(r"^#(\d+)$").unwrap(),
         Box::new(
@@ -316,7 +355,7 @@ fn github_issue_url_pattern() -> Pattern {
                     caps.get(0)?.as_str(),
                     // Always use github.com/ prefix: bare owner/repo#N or #N would
                     // be misinterpreted as GitLab refs by the parser.
-                    // TODO(#6): support GitHub "short" refs
+                    // TODO(#5): support GitHub "short" refs
                     Some(format!("github.com/{repo}#{number}")),
                 ))
             },
@@ -351,7 +390,7 @@ fn github_issue_shorthand_pattern() -> Pattern {
 fn gitlab_issue_rendered_pattern() -> Pattern {
     // GitLab issues in rendered format: group/subgroup/repo#123
     // NOTE: This must come AFTER GitHub patterns to avoid misclassifying github.com URLs
-    // TODO(#6): support GitHub issues and PRs
+    // TODO(#5): support GitHub issues and PRs
     (
         Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)#(\d+)$").unwrap(),
         Box::new(
@@ -689,6 +728,27 @@ impl TodoExtractor {
             }
         }
         (simplified, unrecognized)
+    }
+
+    /// Returns the expanded URLs and the tokens that were not recognized or could not be resolved.
+    #[must_use]
+    pub fn expand_refs<'a>(
+        &self,
+        references: &'a [String],
+        project_detection: &ProjectDetection,
+    ) -> (Vec<String>, Vec<&'a String>) {
+        let mut expanded = Vec::with_capacity(references.len());
+        let mut unresolved = Vec::new();
+        for reference in references {
+            match self
+                .extract_token_reference(reference, "", "", 0)
+                .and_then(|parsed| parsed.expand_url(project_detection))
+            {
+                Some(url) => expanded.push(url),
+                None => unresolved.push(reference),
+            }
+        }
+        (expanded, unresolved)
     }
 
     fn extract_token_reference(

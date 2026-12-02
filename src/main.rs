@@ -92,12 +92,13 @@ enum Commands {
     },
 
     #[command(
+        alias = "simplify-url",
         about = "Print the simplified form of each URL, as suggested by check-invalid",
         long_about = "Print the simplified form of each URL, as suggested by check-invalid.\n\n\
             URLs with no simplification are printed unchanged.\n\
-            If any URL is not a recognized reference, nothing is printed and the exit code is 1."
+            URLs that are not recognized references are reported on stderr, and the exit code is the number of failures."
     )]
-    SimplifyUrl {
+    SimplifyUrls {
         #[arg(
             short,
             long,
@@ -109,6 +110,27 @@ enum Commands {
 
         #[arg(required = true, value_name = "URLS")]
         urls: Vec<String>,
+    },
+
+    #[command(
+        alias = "expand-ref",
+        about = "Print the full URL of each reference, the inverse of simplify-urls",
+        long_about = "Print the full URL of each reference, the inverse of simplify-urls.\n\n\
+            Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
+            References that cannot be resolved are reported on stderr, and the exit code is the number of failures."
+    )]
+    ExpandRefs {
+        #[arg(
+            short,
+            long,
+            default_value = ".",
+            env = "TODO_CURATOR_PATH",
+            help = "Path used to detect the current project"
+        )]
+        path: PathBuf,
+
+        #[arg(required = true, value_name = "REFS")]
+        references: Vec<String>,
     },
 
     #[command(about = "Validate that both GitHub and GitLab clients initialize")]
@@ -146,8 +168,12 @@ async fn main() -> Result<()> {
             println!("Authentication validated for GitHub and GitLab.");
             return Ok(());
         }
-        Commands::SimplifyUrl { path, urls } => {
+        Commands::SimplifyUrls { path, urls } => {
             run_simplify_url(&path, &urls);
+            return Ok(());
+        }
+        Commands::ExpandRefs { path, references } => {
+            run_expand_refs(&path, &references);
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -194,6 +220,23 @@ fn run_simplify_url(path: &std::path::Path, urls: &[String]) {
     }
 
     process::exit(unrecognized.len().try_into().unwrap_or(1));
+}
+
+fn run_expand_refs(path: &std::path::Path, references: &[String]) {
+    let project_detection = StatusChecker::detect_project(path);
+    let extractor = TodoExtractor::new();
+
+    let (expanded, unresolved) = extractor.expand_refs(references, &project_detection);
+
+    for reference in &unresolved {
+        eprintln!("error: not a resolvable reference: {reference:?}");
+    }
+
+    for url in expanded {
+        println!("{url}");
+    }
+
+    process::exit(unresolved.len().try_into().unwrap_or(1));
 }
 
 async fn authenticated_checker() -> Result<StatusChecker> {
