@@ -1701,7 +1701,7 @@ fn test_help_lists_only_the_plural_commands() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let commands: Vec<&str> = stdout
         .lines()
-        .filter_map(|line| line.trim().split_whitespace().next())
+        .filter_map(|line| line.split_whitespace().next())
         .collect();
     assert!(commands.contains(&"simplify-urls"), "{stdout}");
     assert!(commands.contains(&"expand-refs"), "{stdout}");
