@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.22](https://github.com/rigetti/todo-curator/compare/v0.1.21...v0.1.22) - 2026-12-02
+
+### Added
+
+- 'expand-refs' command, inverse of 'simplify-urls' ([#74](https://github.com/rigetti/todo-curator/pull/74))
+- fail when a TODO references the MR or PR under check ([#70](https://github.com/rigetti/todo-curator/pull/70))
+- command to simplify URLs without running the full curator ([#68](https://github.com/rigetti/todo-curator/pull/68))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.90.6 to 2.90.10 ([#69](https://github.com/rigetti/todo-curator/pull/69))
+- *(deps)* bump taiki-e/install-action from 2.89.1 to 2.90.6 ([#67](https://github.com/rigetti/todo-curator/pull/67))
+- *(deps)* bump the rigetti group with 2 updates ([#66](https://github.com/rigetti/todo-curator/pull/66))
+
 ## [0.1.21](https://github.com/rigetti/todo-curator/compare/v0.1.20...v0.1.21) - 2026-11-17
 
 ### Fixed
