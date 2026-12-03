@@ -1,4 +1,5 @@
 pub mod checker;
+pub mod search;
 pub mod todo;
 
 use anyhow::Result;

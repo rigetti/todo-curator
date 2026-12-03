@@ -85,6 +85,21 @@ pub struct TodoReference {
     pub recommended_format: Option<String>,
 }
 
+/// The tracker item a reference points at, independent of how the reference is spelled.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ItemKey {
+    /// A GitLab project issue or work item.
+    GitLabIssue(String, u32),
+    /// A GitLab merge request.
+    GitLabMr(String, u32),
+    /// A GitLab epic.
+    GitLabEpic(String, u32),
+    /// A GitLab group-level work item.
+    GitLabWorkItem(String, u32),
+    /// A GitHub issue or pull request, which share one number space.
+    GitHub(String, u32),
+}
+
 impl TodoReference {
     #[must_use]
     pub fn new(
@@ -139,6 +154,40 @@ impl TodoReference {
     #[must_use]
     pub const fn line_number(&self) -> u64 {
         self.line_number
+    }
+
+    /// The item this reference points at.
+    ///
+    /// Local references (`#N`, `!N`, `&N`) are resolved against `project_detection`,
+    /// and yield `None` unless it is a GitLab project.
+    #[must_use]
+    pub fn item_key(&self, project_detection: &ProjectDetection) -> Option<ItemKey> {
+        let local_project = || match project_detection {
+            ProjectDetection::GitLab(project) => Some(project.clone()),
+            _ => None,
+        };
+        Some(match &self.kind {
+            TodoReferenceKind::GitLabIssue { project, number } => {
+                ItemKey::GitLabIssue(project.clone().or_else(local_project)?, *number)
+            }
+            TodoReferenceKind::GitLabMr { project, number } => {
+                ItemKey::GitLabMr(project.clone().or_else(local_project)?, *number)
+            }
+            TodoReferenceKind::GitLabEpic { group, number } => {
+                let group = match group {
+                    Some(group) => group.clone(),
+                    None => local_project()?.rsplit_once('/')?.0.to_string(),
+                };
+                ItemKey::GitLabEpic(group, *number)
+            }
+            TodoReferenceKind::GitLabWorkItem { group, number } => {
+                ItemKey::GitLabWorkItem(group.clone(), *number)
+            }
+            TodoReferenceKind::GitHubIssueOrPr { repo, number } => {
+                ItemKey::GitHub(repo.clone()?, *number)
+            }
+            TodoReferenceKind::GitHubPr { repo, number } => ItemKey::GitHub(repo.clone(), *number),
+        })
     }
 
     /// The canonical `https://` URL of this reference.
@@ -749,6 +798,18 @@ impl TodoExtractor {
             }
         }
         (expanded, unresolved)
+    }
+
+    /// The item that `token` (a reference in any spelling) points at,
+    /// or `None` if it is not a recognized, resolvable reference.
+    #[must_use]
+    pub fn item_key_of_token(
+        &self,
+        token: &str,
+        project_detection: &ProjectDetection,
+    ) -> Option<ItemKey> {
+        self.extract_token_reference(token, "", "", 0)?
+            .item_key(project_detection)
     }
 
     fn extract_token_reference(
