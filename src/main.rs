@@ -7,6 +7,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
+use todo_curator::search::{search_refs, Context};
 use todo_curator::todo::{TodoExtractor, TodoReference, TodoReferenceKind};
 use todo_curator::{
     check_closed_from_extraction, check_closed_references, check_invalid,
@@ -133,6 +134,58 @@ enum Commands {
         references: Vec<String>,
     },
 
+    #[command(
+        about = "Print the TODO lines that reference any of the given items, in any spelling",
+        long_about = "Print the TODO lines that reference any of the given items, in any spelling.\n\n\
+            Output is like `grep -r`: `path:line:text` for matches and `path-line-text` for context.\n\
+            Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
+            Exit code: 0 if any line matched, 1 if none did, 2 on an error or an unresolvable reference."
+    )]
+    SearchRef {
+        #[arg(
+            short,
+            long,
+            default_value = ".",
+            env = "TODO_CURATOR_PATH",
+            help = "Path to search, also used to detect the current project"
+        )]
+        path: PathBuf,
+
+        #[arg(
+            long,
+            env = "TODO_CURATOR_EXCLUDE_FILE_REGEX",
+            help = "Regex pattern for files to exclude from the search"
+        )]
+        exclude_file_regex: Option<String>,
+
+        #[arg(
+            short = 'A',
+            long,
+            value_name = "NUM",
+            help = "Print NUM lines of context after each match"
+        )]
+        after_context: Option<usize>,
+
+        #[arg(
+            short = 'B',
+            long,
+            value_name = "NUM",
+            help = "Print NUM lines of context before each match"
+        )]
+        before_context: Option<usize>,
+
+        #[arg(
+            short = 'C',
+            long,
+            value_name = "NUM",
+            help = "Print NUM lines of context around each match"
+        )]
+        context: Option<usize>,
+
+        #[arg(required = true, value_name = "REFS")]
+        references: Vec<String>,
+    },
+
     #[command(about = "Validate that both GitHub and GitLab clients initialize")]
     ValidateAuth,
 }
@@ -174,6 +227,26 @@ async fn main() -> Result<()> {
         }
         Commands::ExpandRefs { path, references } => {
             run_expand_refs(&path, &references);
+            return Ok(());
+        }
+        Commands::SearchRef {
+            path,
+            exclude_file_regex,
+            after_context,
+            before_context,
+            context,
+            references,
+        } => {
+            let context = Context {
+                before: before_context.or(context).unwrap_or(0),
+                after: after_context.or(context).unwrap_or(0),
+            };
+            run_search_ref(
+                &path,
+                &references,
+                exclude_file_regex.as_deref().unwrap_or(""),
+                context,
+            );
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -237,6 +310,41 @@ fn run_expand_refs(path: &std::path::Path, references: &[String]) {
     }
 
     process::exit(unresolved.len().try_into().unwrap_or(1));
+}
+
+fn run_search_ref(
+    path: &std::path::Path,
+    references: &[String],
+    exclude_file_regex: &str,
+    context: Context,
+) -> ! {
+    let project_detection = StatusChecker::detect_project(path);
+    let result = match search_refs(
+        path,
+        references,
+        &project_detection,
+        exclude_file_regex,
+        context,
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            process::exit(2);
+        }
+    };
+
+    for reference in &result.unresolved {
+        eprintln!("error: not a resolvable reference: {reference:?}");
+    }
+    print!("{}", result.output);
+
+    process::exit(if !result.unresolved.is_empty() {
+        2
+    } else if result.matched {
+        0
+    } else {
+        1
+    });
 }
 
 async fn authenticated_checker() -> Result<StatusChecker> {

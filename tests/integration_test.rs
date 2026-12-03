@@ -1580,7 +1580,7 @@ fn test_expand_refs_expands_qualified_references_in_order() {
     );
     assert_eq!(
         stdout_of(&output),
-        "https://gitlab.com/foo/bar/-/issues/9\n\
+        "https://gitlab.com/foo/bar/-/work_items/9\n\
          https://gitlab.com/foo/bar/-/merge_requests/5\n\
          https://gitlab.com/groups/foo/sub/-/epics/3\n\
          https://gitlab.com/groups/foo/-/work_items/146\n\
@@ -1594,7 +1594,7 @@ fn test_expand_refs_resolves_local_references_from_detected_project() {
     let output = run_expand_refs(&["#9", "!5", "&3"], Some("foo/bar"));
     assert_eq!(
         stdout_of(&output),
-        "https://gitlab.com/foo/bar/-/issues/9\n\
+        "https://gitlab.com/foo/bar/-/work_items/9\n\
          https://gitlab.com/foo/bar/-/merge_requests/5\n\
          https://gitlab.com/groups/foo/-/epics/3\n"
     );
@@ -1607,7 +1607,7 @@ fn test_expand_refs_reports_local_references_without_detected_project() {
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "https://gitlab.com/foo/bar/-/issues/9\n"
+        "https://gitlab.com/foo/bar/-/work_items/9\n"
     );
     assert!(stderr.contains("\"#9\""));
     assert!(stderr.contains("\"!5\""));
@@ -1626,7 +1626,7 @@ fn test_expand_refs_normalizes_existing_urls() {
     );
     assert_eq!(
         stdout_of(&output),
-        "https://gitlab.com/foo/bar/-/issues/9\n\
+        "https://gitlab.com/foo/bar/-/work_items/9\n\
          https://github.com/foo/bar/pull/7\n\
          https://github.com/foo/bar/issues/123\n"
     );
@@ -1639,7 +1639,7 @@ fn test_expand_refs_reports_unrecognized_references_but_prints_the_rest() {
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "https://gitlab.com/foo/bar/-/issues/9\n"
+        "https://gitlab.com/foo/bar/-/work_items/9\n"
     );
     assert!(stderr.contains("\"not a ref\""));
 }
@@ -1654,7 +1654,7 @@ fn test_expand_refs_requires_at_least_one_reference() {
 #[test_log::test]
 fn test_expand_refs_inverts_simplify_url() {
     let urls = [
-        "https://gitlab.com/foo/bar/-/issues/9",
+        "https://gitlab.com/foo/bar/-/work_items/9",
         "https://gitlab.com/foo/bar/-/merge_requests/5",
         "https://gitlab.com/groups/foo/sub/-/epics/3",
         "https://gitlab.com/groups/foo/-/work_items/146",
@@ -1686,7 +1686,7 @@ fn test_expand_ref_is_an_alias_of_expand_refs() {
     let alias = run_url_command("expand-ref", &args, Some("foo/bar"));
     assert_eq!(
         String::from_utf8_lossy(&canonical.stdout),
-        "https://gitlab.com/foo/bar/-/issues/9\n"
+        "https://gitlab.com/foo/bar/-/work_items/9\n"
     );
     assert_eq!(alias.status.code(), canonical.status.code());
     assert_eq!(alias.stdout, canonical.stdout);
@@ -1707,4 +1707,389 @@ fn test_help_lists_only_the_plural_commands() {
     assert!(commands.contains(&"expand-refs"), "{stdout}");
     assert!(!commands.contains(&"simplify-url"), "{stdout}");
     assert!(!commands.contains(&"expand-ref"), "{stdout}");
+}
+
+const SEARCH_REFS_FILE: &str = "\
+fn a() {}
+// TODO #73: local
+fn b() {}
+// see #73 for details
+// TODO foo/bar/baz#73: qualified
+fn c() {}
+fn d() {}
+// TODO https://gitlab.com/foo/bar/baz/-/work_items/73: url
+// TODO #74: other issue
+// TODO foo/bar/other#73: other project
+// TODO https://gitlab.com/foo/bar/baz/-/issues/73: issues url
+";
+
+fn run_search_ref(
+    files: &[(&str, &str)],
+    args: &[&str],
+    project_path: Option<&str>,
+) -> std::process::Output {
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "todo_curator_search_ref_{}_{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("Failed to create temp dir");
+    for (name, content) in files {
+        let file = dir.join(name);
+        fs::create_dir_all(file.parent().expect("fixture has a parent"))
+            .expect("Failed to create fixture dir");
+        fs::write(file, content).expect("Failed to write fixture");
+    }
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-curator"));
+    cmd.arg("search-ref").args(args).current_dir(&dir);
+    cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    cmd.env_remove("CI_PROJECT_PATH")
+        .env_remove("TODO_CURATOR_PATH")
+        .env_remove("TODO_CURATOR_EXCLUDE_FILE_REGEX")
+        .env_remove("RUST_LOG");
+    if let Some(project_path) = project_path {
+        cmd.env("CI_PROJECT_PATH", project_path);
+    }
+    let output = cmd.output().expect("Failed to run todo-curator");
+    let _ = fs::remove_dir_all(&dir);
+    output
+}
+
+const SEARCH_REFS_ALL_MATCHES: &str = "\
+./refs.rs:2:// TODO #73: local
+./refs.rs:5:// TODO foo/bar/baz#73: qualified
+./refs.rs:8:// TODO https://gitlab.com/foo/bar/baz/-/work_items/73: url
+./refs.rs:11:// TODO https://gitlab.com/foo/bar/baz/-/issues/73: issues url
+";
+
+#[test_log::test]
+fn test_search_ref_finds_every_spelling_of_the_reference() {
+    let files = [("refs.rs", SEARCH_REFS_FILE)];
+    for spelling in [
+        "#73",
+        "foo/bar/baz#73",
+        "https://gitlab.com/foo/bar/baz/-/work_items/73",
+        "gitlab.com/foo/bar/baz/-/issues/73",
+    ] {
+        let output = run_search_ref(&files, &[spelling], Some("foo/bar/baz"));
+        assert_eq!(stdout_of(&output), SEARCH_REFS_ALL_MATCHES, "{spelling}");
+    }
+}
+
+#[test_log::test]
+fn test_search_ref_after_context() {
+    let output = run_search_ref(
+        &[("refs.rs", SEARCH_REFS_FILE)],
+        &["-A1", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "\
+./refs.rs:2:// TODO #73: local
+./refs.rs-3-fn b() {}
+--
+./refs.rs:5:// TODO foo/bar/baz#73: qualified
+./refs.rs-6-fn c() {}
+--
+./refs.rs:8:// TODO https://gitlab.com/foo/bar/baz/-/work_items/73: url
+./refs.rs-9-// TODO #74: other issue
+--
+./refs.rs:11:// TODO https://gitlab.com/foo/bar/baz/-/issues/73: issues url
+"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_before_context() {
+    let output = run_search_ref(
+        &[("refs.rs", SEARCH_REFS_FILE)],
+        &["-B1", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "\
+./refs.rs-1-fn a() {}
+./refs.rs:2:// TODO #73: local
+--
+./refs.rs-4-// see #73 for details
+./refs.rs:5:// TODO foo/bar/baz#73: qualified
+--
+./refs.rs-7-fn d() {}
+./refs.rs:8:// TODO https://gitlab.com/foo/bar/baz/-/work_items/73: url
+--
+./refs.rs-10-// TODO foo/bar/other#73: other project
+./refs.rs:11:// TODO https://gitlab.com/foo/bar/baz/-/issues/73: issues url
+"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_context_merges_adjacent_groups() {
+    let output = run_search_ref(
+        &[("refs.rs", SEARCH_REFS_FILE)],
+        &["-C1", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "\
+./refs.rs-1-fn a() {}
+./refs.rs:2:// TODO #73: local
+./refs.rs-3-fn b() {}
+./refs.rs-4-// see #73 for details
+./refs.rs:5:// TODO foo/bar/baz#73: qualified
+./refs.rs-6-fn c() {}
+./refs.rs-7-fn d() {}
+./refs.rs:8:// TODO https://gitlab.com/foo/bar/baz/-/work_items/73: url
+./refs.rs-9-// TODO #74: other issue
+./refs.rs-10-// TODO foo/bar/other#73: other project
+./refs.rs:11:// TODO https://gitlab.com/foo/bar/baz/-/issues/73: issues url
+"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_explicit_after_or_before_overrides_context_in_any_order() {
+    let files = [("refs.rs", SEARCH_REFS_FILE)];
+    let run = |args: &[&str]| stdout_of(&run_search_ref(&files, args, Some("foo/bar/baz")));
+    let before_only = run(&["-B1", "#73"]);
+    let after_only = run(&["-A1", "#73"]);
+    assert_eq!(run(&["-C1", "-A0", "#73"]), before_only);
+    assert_eq!(run(&["-A0", "-C1", "#73"]), before_only);
+    assert_eq!(run(&["-C1", "-B0", "#73"]), after_only);
+    assert_eq!(run(&["-B0", "-C1", "#73"]), after_only);
+}
+
+#[test_log::test]
+fn test_search_ref_unions_references_and_prints_each_line_once_in_path_order() {
+    let output = run_search_ref(
+        &[
+            ("refs.rs", SEARCH_REFS_FILE),
+            (
+                "a.rs",
+                "// TODO !5: mr\n// TODO(#73, !5): both\n// TODO #99: x\n",
+            ),
+        ],
+        &["#73", "!5"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        format!(
+            "./a.rs:1:// TODO !5: mr\n./a.rs:2:// TODO(#73, !5): both\n{SEARCH_REFS_ALL_MATCHES}"
+        )
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_treats_github_issue_and_pull_urls_as_the_same_item() {
+    let output = run_search_ref(
+        &[(
+            "gh.rs",
+            "\
+// TODO https://github.com/foo/bar/pull/7: pr
+// TODO https://github.com/foo/bar/issues/7: issue
+// TODO github.com/foo/bar#7: short
+// TODO https://github.com/foo/bar/pull/8: other
+",
+        )],
+        &["github.com/foo/bar!7"],
+        None,
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "\
+./gh.rs:1:// TODO https://github.com/foo/bar/pull/7: pr
+./gh.rs:2:// TODO https://github.com/foo/bar/issues/7: issue
+./gh.rs:3:// TODO github.com/foo/bar#7: short
+"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_exits_1_without_matches() {
+    let output = run_search_ref(
+        &[("refs.rs", SEARCH_REFS_FILE)],
+        &["#999"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, b"");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("Usage:"), "{stderr}");
+}
+
+#[test_log::test]
+fn test_search_ref_reports_unresolvable_refs_but_searches_the_rest() {
+    let output = run_search_ref(
+        &[("refs.rs", SEARCH_REFS_FILE)],
+        &["#73", "foo/bar/baz#73"],
+        None,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "\
+./refs.rs:5:// TODO foo/bar/baz#73: qualified
+./refs.rs:8:// TODO https://gitlab.com/foo/bar/baz/-/work_items/73: url
+./refs.rs:11:// TODO https://gitlab.com/foo/bar/baz/-/issues/73: issues url
+"
+    );
+    assert!(stderr.contains("\"#73\""));
+    assert!(!stderr.contains("unrecognized subcommand"));
+}
+
+#[test_log::test]
+fn test_search_ref_requires_at_least_one_reference() {
+    let output = run_search_ref(&[("refs.rs", SEARCH_REFS_FILE)], &[], None);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("<REFS>"));
+}
+
+#[test_log::test]
+fn test_search_ref_matches_local_epic_and_merge_request_refs() {
+    let files = [
+        (
+            "e.rs",
+            "\
+// TODO #3: issue
+// TODO &3: local epic
+// TODO https://gitlab.com/groups/foo/bar/-/epics/3: url
+// TODO foo/bar&3: qualified
+// TODO https://gitlab.com/groups/foo/-/epics/3: other group
+",
+        ),
+        (
+            "m.rs",
+            "\
+// TODO !5: local
+// TODO foo/bar/baz!5: qualified
+// TODO https://gitlab.com/foo/bar/baz/-/merge_requests/5: url
+// TODO #5: issue
+",
+        ),
+    ];
+    let epics = run_search_ref(&files, &["&3"], Some("foo/bar/baz"));
+    assert_eq!(
+        stdout_of(&epics),
+        "\
+./e.rs:2:// TODO &3: local epic
+./e.rs:3:// TODO https://gitlab.com/groups/foo/bar/-/epics/3: url
+./e.rs:4:// TODO foo/bar&3: qualified
+"
+    );
+    let mrs = run_search_ref(&files, &["!5"], Some("foo/bar/baz"));
+    assert_eq!(
+        stdout_of(&mrs),
+        "\
+./m.rs:1:// TODO !5: local
+./m.rs:2:// TODO foo/bar/baz!5: qualified
+./m.rs:3:// TODO https://gitlab.com/foo/bar/baz/-/merge_requests/5: url
+"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_prints_raw_lines_and_clamps_context_at_file_ends() {
+    let output = run_search_ref(
+        &[("ind.rs", "fn x() {}\n    // TODO #73: indented")],
+        &["-A5", "-B5", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "./ind.rs-1-fn x() {}\n./ind.rs:2:    // TODO #73: indented\n"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_separates_groups_from_different_files() {
+    let output = run_search_ref(
+        &[
+            ("a.rs", "// TODO #73: a\nfn a() {}\n"),
+            ("b.rs", "fn b() {}\n// TODO #73: b\n"),
+        ],
+        &["-C5", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "\
+./a.rs:1:// TODO #73: a
+./a.rs-2-fn a() {}
+--
+./b.rs-1-fn b() {}
+./b.rs:2:// TODO #73: b
+"
+    );
+}
+
+#[test_log::test]
+fn test_search_ref_prints_a_line_once_when_it_has_several_matching_markers() {
+    let output = run_search_ref(
+        &[("x.rs", "// TODO #73: a TODO #73: b\n")],
+        &["#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(stdout_of(&output), "./x.rs:1:// TODO #73: a TODO #73: b\n");
+}
+
+#[test_log::test]
+fn test_search_ref_path_prefix_follows_the_path_flag() {
+    let output = run_search_ref(
+        &[("sub/x.rs", "// TODO #73: a\n")],
+        &["-p", "sub", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(stdout_of(&output), "sub/x.rs:1:// TODO #73: a\n");
+}
+
+#[test_log::test]
+fn test_search_ref_honors_exclude_file_regex() {
+    let output = run_search_ref(
+        &[("refs.rs", SEARCH_REFS_FILE), ("skip.rs", SEARCH_REFS_FILE)],
+        &["--exclude-file-regex", "skip", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(stdout_of(&output), SEARCH_REFS_ALL_MATCHES);
+}
+
+#[test_log::test]
+fn test_search_ref_exits_2_for_unrecognized_refs_regardless_of_their_number() {
+    let files = [("refs.rs", SEARCH_REFS_FILE)];
+    let one = run_search_ref(&files, &["garbage"], Some("foo/bar/baz"));
+    assert_eq!(one.status.code(), Some(2));
+    assert_eq!(one.stdout, b"");
+    assert!(String::from_utf8_lossy(&one.stderr).contains("\"garbage\""));
+
+    let two = run_search_ref(
+        &files,
+        &["garbage", "nonsense", "#999"],
+        Some("foo/bar/baz"),
+    );
+    let stderr = String::from_utf8_lossy(&two.stderr);
+    assert_eq!(two.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("\"garbage\"") && stderr.contains("\"nonsense\""));
+    assert!(!stderr.contains("Usage:"), "{stderr}");
+}
+
+#[test_log::test]
+fn test_search_ref_rejects_invalid_arguments_with_exit_2() {
+    let files = [("refs.rs", SEARCH_REFS_FILE)];
+    let bad_count = run_search_ref(&files, &["-Ax", "#73"], Some("foo/bar/baz"));
+    assert_eq!(bad_count.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_count.stderr).contains("invalid value"));
+
+    let bad_regex = run_search_ref(
+        &files,
+        &["--exclude-file-regex", "(", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(bad_regex.status.code(), Some(2));
+    assert_eq!(bad_regex.stdout, b"");
+    assert!(String::from_utf8_lossy(&bad_regex.stderr).contains("exclude-file-regex"));
 }

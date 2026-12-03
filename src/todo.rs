@@ -72,6 +72,48 @@ pub enum TodoReferenceKind {
     },
 }
 
+impl TodoReferenceKind {
+    /// The canonical identity of the item, independent of how it was spelled.
+    ///
+    /// Local references (`#N`, `!N`, `&N`) are resolved against `project_detection`,
+    /// and yield `None` unless it is a GitLab project.
+    /// A GitHub pull request is normalized to `GitHubIssueOrPr`,
+    /// since issues and pull requests share one number space.
+    #[must_use]
+    pub fn resolve(&self, project_detection: &ProjectDetection) -> Option<Self> {
+        let local_project = || match project_detection {
+            ProjectDetection::GitLab(project) => Some(project.clone()),
+            _ => None,
+        };
+        Some(match self {
+            Self::GitLabIssue { project, number } => Self::GitLabIssue {
+                project: Some(project.clone().or_else(local_project)?),
+                number: *number,
+            },
+            Self::GitLabMr { project, number } => Self::GitLabMr {
+                project: Some(project.clone().or_else(local_project)?),
+                number: *number,
+            },
+            Self::GitLabEpic { group, number } => Self::GitLabEpic {
+                group: Some(match group {
+                    Some(group) => group.clone(),
+                    None => local_project()?.rsplit_once('/')?.0.to_string(),
+                }),
+                number: *number,
+            },
+            Self::GitLabWorkItem { .. } => self.clone(),
+            Self::GitHubIssueOrPr { repo, number } => Self::GitHubIssueOrPr {
+                repo: Some(repo.clone()?),
+                number: *number,
+            },
+            Self::GitHubPr { repo, number } => Self::GitHubIssueOrPr {
+                repo: Some(repo.clone()),
+                number: *number,
+            },
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TodoReference {
     pub kind: TodoReferenceKind,
@@ -141,6 +183,12 @@ impl TodoReference {
         self.line_number
     }
 
+    /// The item this reference points at; see [`TodoReferenceKind::resolve`].
+    #[must_use]
+    pub fn resolve(&self, project_detection: &ProjectDetection) -> Option<TodoReferenceKind> {
+        self.kind.resolve(project_detection)
+    }
+
     /// The canonical `https://` URL of this reference.
     ///
     /// Local references (`#N`, `!N`, `&N`) are resolved against `project_detection`,
@@ -154,7 +202,7 @@ impl TodoReference {
         Some(match &self.kind {
             TodoReferenceKind::GitLabIssue { project, number } => {
                 let project = project.as_deref().or_else(local_project)?;
-                format!("https://gitlab.com/{project}/-/issues/{number}")
+                format!("https://gitlab.com/{project}/-/work_items/{number}")
             }
             TodoReferenceKind::GitLabMr { project, number } => {
                 let project = project.as_deref().or_else(local_project)?;
@@ -232,8 +280,13 @@ impl TodoReference {
     }
 }
 
-type ExtractorFn =
-    Box<dyn Fn(&regex::Captures<'_>, &str, &str, u64) -> Option<TodoReference> + Send + Sync>;
+/// What a reference token says, before it is tied to a location in a file.
+struct ParsedReference {
+    kind: TodoReferenceKind,
+    recommended_format: Option<String>,
+}
+
+type ExtractorFn = Box<dyn Fn(&regex::Captures<'_>) -> Option<ParsedReference> + Send + Sync>;
 
 type Pattern = (Regex, ExtractorFn);
 
@@ -248,22 +301,16 @@ fn local_gitlab_issue_pattern() -> Pattern {
     // TODO(#5): support local GitHub issues and PRs
     (
         Regex::new(r"^#(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabIssue {
-                        project: None,
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabIssue {
+                    project: None,
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -276,26 +323,20 @@ fn gitlab_group_work_item_url_pattern() -> Pattern {
     (
         Regex::new(r"^(?:https?://)?gitlab\.com/groups/([^/]+(?:/[^/]+)*?)/-/work_items/(\d+)$")
             .unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let group = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                // `a/b#N` parses as a project issue, so only a single-segment group
-                // has a short form that round-trips.
-                let recommended = group
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                    .then(|| format!("{group}#{number}"));
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabWorkItem { group, number },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    recommended,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let group = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            // `a/b#N` parses as a project issue, so only a single-segment group
+            // has a short form that round-trips.
+            let recommended = group
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                .then(|| format!("{group}#{number}"));
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabWorkItem { group, number },
+                recommended_format: recommended,
+            })
+        }),
     )
 }
 
@@ -310,27 +351,21 @@ fn gitlab_issue_url_pattern() -> Pattern {
             r"^(?:https?://)?gitlab\.com/([^/]+(?:/[^/]+)*?)/-/(?:issues|work_items)/(\d+)$",
         )
         .unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let project = caps.get(1)?.as_str().to_string();
-                // `groups/...` URLs are group-level; never treat them as projects.
-                if project == "groups" || project.starts_with("groups/") {
-                    return None;
-                }
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabIssue {
-                        project: Some(project.clone()),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    Some(format!("{project}#{number}")),
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let project = caps.get(1)?.as_str().to_string();
+            // `groups/...` URLs are group-level; never treat them as projects.
+            if project == "groups" || project.starts_with("groups/") {
+                return None;
+            }
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabIssue {
+                    project: Some(project.clone()),
+                    number,
+                },
+                recommended_format: Some(format!("{project}#{number}")),
+            })
+        }),
     )
 }
 
@@ -340,26 +375,20 @@ fn github_issue_url_pattern() -> Pattern {
     // github.com/owner/repo/issues/123
     (
         Regex::new(r"^(?:https?://)?github\.com/([^/]+/[^/]+)/issues/(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let repo = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitHubIssueOrPr {
+        Box::new(|caps: &regex::Captures<'_>| {
+            let repo = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                    kind: TodoReferenceKind::GitHubIssueOrPr {
                         repo: Some(repo.clone()),
                         number,
                     },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    // Always use github.com/ prefix: bare owner/repo#N or #N would
+                    recommended_format: // Always use github.com/ prefix: bare owner/repo#N or #N would
                     // be misinterpreted as GitLab refs by the parser.
                     // TODO(#5): support GitHub "short" refs
                     Some(format!("github.com/{repo}#{number}")),
-                ))
-            },
-        ),
+                })
+        }),
     )
 }
 
@@ -367,23 +396,17 @@ fn github_issue_shorthand_pattern() -> Pattern {
     // GitHub issues in shorthand format: github.com/owner/repo#123
     (
         Regex::new(r"^github\.com/([^/]+/[^/]+)#(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let repo = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitHubIssueOrPr {
-                        repo: Some(repo),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let repo = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitHubIssueOrPr {
+                    repo: Some(repo),
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -393,23 +416,17 @@ fn gitlab_issue_rendered_pattern() -> Pattern {
     // TODO(#5): support GitHub issues and PRs
     (
         Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)#(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let project = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabIssue {
-                        project: Some(project),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let project = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabIssue {
+                    project: Some(project),
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -418,20 +435,14 @@ fn gitlab_group_work_item_rendered_pattern() -> Pattern {
     // Only a single path segment; `group/repo#123` is a project issue (above).
     (
         Regex::new(r"^([a-zA-Z0-9_-]+)#(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let group = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabWorkItem { group, number },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let group = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabWorkItem { group, number },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -439,22 +450,16 @@ fn local_gitlab_mr_pattern() -> Pattern {
     // Local GitLab MRs: !123
     (
         Regex::new(r"^!(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabMr {
-                        project: None,
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabMr {
+                    project: None,
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -465,23 +470,17 @@ fn gitlab_mr_url_pattern() -> Pattern {
     (
         Regex::new(r"^(?:https?://)?gitlab\.com/([^/]+(?:/[^/]+)*?)/-/merge_requests/(\d+)$")
             .unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let project = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabMr {
-                        project: Some(project.clone()),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    Some(format!("{project}!{number}")),
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let project = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabMr {
+                    project: Some(project.clone()),
+                    number,
+                },
+                recommended_format: Some(format!("{project}!{number}")),
+            })
+        }),
     )
 }
 
@@ -489,23 +488,17 @@ fn gitlab_mr_rendered_pattern() -> Pattern {
     // GitLab MRs in rendered format: group/subgroup/repo!123
     (
         Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)!(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let project = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabMr {
-                        project: Some(project),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let project = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabMr {
+                    project: Some(project),
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -515,20 +508,14 @@ fn github_pr_url_pattern() -> Pattern {
     // github.com/owner/repo/pull/123
     (
         Regex::new(r"^(?:https?://)?github\.com/([^/]+/[^/]+)/pull/(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let repo = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitHubPr { repo, number },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let repo = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitHubPr { repo, number },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -538,20 +525,14 @@ fn github_pr_bang_pattern() -> Pattern {
     // github.com/owner/repo!123
     (
         Regex::new(r"^(?:https?://)?github\.com/([^/]+/[^/!]+)!(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let repo = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitHubPr { repo, number },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let repo = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitHubPr { repo, number },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -559,22 +540,16 @@ fn local_gitlab_epic_pattern() -> Pattern {
     // Local GitLab epics: &123
     (
         Regex::new(r"^&(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabEpic {
-                        group: None,
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabEpic {
+                    group: None,
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -585,23 +560,17 @@ fn gitlab_epic_url_pattern() -> Pattern {
     (
         Regex::new(r"^(?:https?://)?gitlab\.com/groups/([^/]+(?:/[^/]+)*?)/-/epics/(\d+)$")
             .unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let group = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabEpic {
-                        group: Some(group.clone()),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    Some(format!("{group}&{number}")),
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let group = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabEpic {
+                    group: Some(group.clone()),
+                    number,
+                },
+                recommended_format: Some(format!("{group}&{number}")),
+            })
+        }),
     )
 }
 
@@ -609,23 +578,17 @@ fn gitlab_epic_rendered_pattern() -> Pattern {
     // GitLab epics in rendered format: group/subgroup/path&123
     (
         Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)&(\d+)$").unwrap(),
-        Box::new(
-            |caps: &regex::Captures<'_>, line: &str, file_path: &str, line_number: u64| {
-                let group = caps.get(1)?.as_str().to_string();
-                let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
-                Some(TodoReference::new(
-                    TodoReferenceKind::GitLabEpic {
-                        group: Some(group),
-                        number,
-                    },
-                    line,
-                    file_path,
-                    line_number,
-                    caps.get(0)?.as_str(),
-                    None,
-                ))
-            },
-        ),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let group = caps.get(1)?.as_str().to_string();
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                kind: TodoReferenceKind::GitLabEpic {
+                    group: Some(group),
+                    number,
+                },
+                recommended_format: None,
+            })
+        }),
     )
 }
 
@@ -751,6 +714,28 @@ impl TodoExtractor {
         (expanded, unresolved)
     }
 
+    /// The item that `token` (a reference in any spelling) points at,
+    /// or `None` if it is not a recognized, resolvable reference.
+    #[must_use]
+    pub fn resolve_token(
+        &self,
+        token: &str,
+        project_detection: &ProjectDetection,
+    ) -> Option<TodoReferenceKind> {
+        self.parse_token(token)?.kind.resolve(project_detection)
+    }
+
+    fn parse_token(&self, token: &str) -> Option<ParsedReference> {
+        let token = token.trim();
+        if token.is_empty() {
+            return None;
+        }
+
+        self.patterns.iter().find_map(|(pattern, extractor)| {
+            pattern.captures(token).and_then(|caps| extractor(&caps))
+        })
+    }
+
     fn extract_token_reference(
         &self,
         token: &str,
@@ -758,20 +743,15 @@ impl TodoExtractor {
         file_path: &str,
         line_number: u64,
     ) -> Option<TodoReference> {
-        let token = token.trim();
-        if token.is_empty() {
-            return None;
-        }
-
-        for (pattern, extractor) in &self.patterns {
-            if let Some(caps) = pattern.captures(token) {
-                if let Some(reference) = extractor(&caps, line, file_path, line_number) {
-                    return Some(reference);
-                }
-            }
-        }
-
-        None
+        let parsed = self.parse_token(token)?;
+        Some(TodoReference::new(
+            parsed.kind,
+            line,
+            file_path,
+            line_number,
+            token.trim(),
+            parsed.recommended_format,
+        ))
     }
 
     /// Records references found on `line`, or a lint violation if it has none.
