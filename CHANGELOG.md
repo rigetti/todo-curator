@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.23](https://github.com/rigetti/todo-curator/compare/v0.1.22...v0.1.23) - 2026-12-03
+
+### Added
+
+- 'search-ref' command ([#78](https://github.com/rigetti/todo-curator/pull/78))
+
+### Other
+
+- *(deps)* bump the rigetti group with 2 updates ([#76](https://github.com/rigetti/todo-curator/pull/76))
+- *(deps)* bump taiki-e/install-action from 2.90.10 to 2.90.12 ([#77](https://github.com/rigetti/todo-curator/pull/77))
+
 ## [0.1.22](https://github.com/rigetti/todo-curator/compare/v0.1.21...v0.1.22) - 2026-12-02
 
 ### Added
