@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::checker::ProjectDetection;
-use crate::todo::{ItemKey, TodoExtractor};
+use crate::todo::{TodoExtractor, TodoReferenceKind};
 
 /// Lines of context to print around each match.
 #[derive(Debug, Clone, Copy, Default)]
@@ -43,10 +43,10 @@ pub fn search_refs(
 ) -> Result<SearchResult> {
     let extractor = TodoExtractor::with_exclude_file_regex(exclude_file_regex)?;
 
-    let mut wanted: HashSet<ItemKey> = HashSet::new();
+    let mut wanted: HashSet<TodoReferenceKind> = HashSet::new();
     let mut unresolved = Vec::new();
     for query in queries {
-        match extractor.item_key_of_token(query, project_detection) {
+        match extractor.resolve_token(query, project_detection) {
             Some(key) => {
                 wanted.insert(key);
             }
@@ -58,7 +58,7 @@ pub fn search_refs(
     let mut hits: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
     for reference in &extraction.references {
         if reference
-            .item_key(project_detection)
+            .resolve(project_detection)
             .is_some_and(|key| wanted.contains(&key))
         {
             hits.entry(reference.file_path())
