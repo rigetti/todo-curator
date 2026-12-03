@@ -56,7 +56,7 @@ jobs:
 
       # `release-plz/action` only runs `release-pr` or `release`; this needs
       # `release-plz update`. Keep the version in step with that action's.
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: release-plz@0.4.3
 
