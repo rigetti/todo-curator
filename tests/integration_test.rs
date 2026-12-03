@@ -1580,7 +1580,7 @@ fn test_expand_refs_expands_qualified_references_in_order() {
     );
     assert_eq!(
         stdout_of(&output),
-        "https://gitlab.com/foo/bar/-/issues/9\n\
+        "https://gitlab.com/foo/bar/-/work_items/9\n\
          https://gitlab.com/foo/bar/-/merge_requests/5\n\
          https://gitlab.com/groups/foo/sub/-/epics/3\n\
          https://gitlab.com/groups/foo/-/work_items/146\n\
@@ -1594,7 +1594,7 @@ fn test_expand_refs_resolves_local_references_from_detected_project() {
     let output = run_expand_refs(&["#9", "!5", "&3"], Some("foo/bar"));
     assert_eq!(
         stdout_of(&output),
-        "https://gitlab.com/foo/bar/-/issues/9\n\
+        "https://gitlab.com/foo/bar/-/work_items/9\n\
          https://gitlab.com/foo/bar/-/merge_requests/5\n\
          https://gitlab.com/groups/foo/-/epics/3\n"
     );
@@ -1607,7 +1607,7 @@ fn test_expand_refs_reports_local_references_without_detected_project() {
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "https://gitlab.com/foo/bar/-/issues/9\n"
+        "https://gitlab.com/foo/bar/-/work_items/9\n"
     );
     assert!(stderr.contains("\"#9\""));
     assert!(stderr.contains("\"!5\""));
@@ -1626,7 +1626,7 @@ fn test_expand_refs_normalizes_existing_urls() {
     );
     assert_eq!(
         stdout_of(&output),
-        "https://gitlab.com/foo/bar/-/issues/9\n\
+        "https://gitlab.com/foo/bar/-/work_items/9\n\
          https://github.com/foo/bar/pull/7\n\
          https://github.com/foo/bar/issues/123\n"
     );
@@ -1639,7 +1639,7 @@ fn test_expand_refs_reports_unrecognized_references_but_prints_the_rest() {
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "https://gitlab.com/foo/bar/-/issues/9\n"
+        "https://gitlab.com/foo/bar/-/work_items/9\n"
     );
     assert!(stderr.contains("\"not a ref\""));
 }
@@ -1654,7 +1654,7 @@ fn test_expand_refs_requires_at_least_one_reference() {
 #[test_log::test]
 fn test_expand_refs_inverts_simplify_url() {
     let urls = [
-        "https://gitlab.com/foo/bar/-/issues/9",
+        "https://gitlab.com/foo/bar/-/work_items/9",
         "https://gitlab.com/foo/bar/-/merge_requests/5",
         "https://gitlab.com/groups/foo/sub/-/epics/3",
         "https://gitlab.com/groups/foo/-/work_items/146",
@@ -1686,7 +1686,7 @@ fn test_expand_ref_is_an_alias_of_expand_refs() {
     let alias = run_url_command("expand-ref", &args, Some("foo/bar"));
     assert_eq!(
         String::from_utf8_lossy(&canonical.stdout),
-        "https://gitlab.com/foo/bar/-/issues/9\n"
+        "https://gitlab.com/foo/bar/-/work_items/9\n"
     );
     assert_eq!(alias.status.code(), canonical.status.code());
     assert_eq!(alias.stdout, canonical.stdout);

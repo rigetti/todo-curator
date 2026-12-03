@@ -203,7 +203,7 @@ impl TodoReference {
         Some(match &self.kind {
             TodoReferenceKind::GitLabIssue { project, number } => {
                 let project = project.as_deref().or_else(local_project)?;
-                format!("https://gitlab.com/{project}/-/issues/{number}")
+                format!("https://gitlab.com/{project}/-/work_items/{number}")
             }
             TodoReferenceKind::GitLabMr { project, number } => {
                 let project = project.as_deref().or_else(local_project)?;
