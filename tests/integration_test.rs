@@ -1285,6 +1285,7 @@ fn test_gitlab_host_prefixed_shorthand_rejections() {
         "gitlab.com/rigetti&191",
         "https://gitlab.com/rigetti/qcs#192",
         "gitlab.com/groups/rigetti/qcs#193",
+        "groups/rigetti/qcs#202",
         "gitlab.com/rigetti/qcs#",
         "gitlab.com//qcs#194",
         "gitlab.com/rigetti/qcs#195x",

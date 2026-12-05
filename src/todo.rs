@@ -305,7 +305,7 @@ fn nested_path_regex(prefix: &str, sigil: &str) -> Regex {
     .unwrap()
 }
 
-fn is_forge_host_path(path: &str) -> bool {
+fn is_reserved_first_segment(path: &str) -> bool {
     matches!(
         path.split('/').next(),
         Some("github.com" | "gitlab.com" | "groups")
@@ -434,7 +434,7 @@ fn gitlab_issue_rendered_pattern() -> Pattern {
         nested_path_regex("", "#"),
         Box::new(|caps: &regex::Captures<'_>| {
             let project = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&project) {
+            if is_reserved_first_segment(&project) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
@@ -456,7 +456,7 @@ fn gitlab_group_work_item_rendered_pattern() -> Pattern {
         Regex::new(&format!(r"^({PATH_SEGMENT})#(\d+)$")).unwrap(),
         Box::new(|caps: &regex::Captures<'_>| {
             let group = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&group) {
+            if is_reserved_first_segment(&group) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
@@ -512,7 +512,7 @@ fn gitlab_mr_rendered_pattern() -> Pattern {
         nested_path_regex("", "!"),
         Box::new(|caps: &regex::Captures<'_>| {
             let project = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&project) {
+            if is_reserved_first_segment(&project) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
@@ -605,7 +605,7 @@ fn gitlab_epic_rendered_pattern() -> Pattern {
         nested_path_regex("", "&"),
         Box::new(|caps: &regex::Captures<'_>| {
             let group = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&group) {
+            if is_reserved_first_segment(&group) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
@@ -626,7 +626,7 @@ fn gitlab_host_shorthand_patterns() -> Vec<Pattern> {
         nested_path_regex(r"gitlab\.com/", "#"),
         Box::new(|caps: &regex::Captures<'_>| {
             let project = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&project) {
+            if is_reserved_first_segment(&project) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
@@ -643,7 +643,7 @@ fn gitlab_host_shorthand_patterns() -> Vec<Pattern> {
         nested_path_regex(r"gitlab\.com/", "!"),
         Box::new(|caps: &regex::Captures<'_>| {
             let project = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&project) {
+            if is_reserved_first_segment(&project) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
@@ -660,7 +660,7 @@ fn gitlab_host_shorthand_patterns() -> Vec<Pattern> {
         nested_path_regex(r"gitlab\.com/", "&"),
         Box::new(|caps: &regex::Captures<'_>| {
             let group = caps.get(1)?.as_str().to_string();
-            if is_forge_host_path(&group) {
+            if is_reserved_first_segment(&group) {
                 return None;
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
