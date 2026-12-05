@@ -85,7 +85,9 @@ Supported shells include bash, zsh, fish, PowerShell, and nushell.
 
 ## Logging
 
-Logs go to stderr at INFO level by default; set `RUST_LOG` (e.g. `RUST_LOG=debug`) to change it.
+Logs go to stderr.
+The default level is `INFO` if the `CI` environment variable is set to a non-empty value, and `WARN` otherwise.
+Set `RUST_LOG` (e.g. `RUST_LOG=debug`) to override the default.
 
 ## Integration with CI/CD
 
