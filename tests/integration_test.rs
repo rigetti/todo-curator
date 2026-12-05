@@ -1173,6 +1173,175 @@ fn find_ref<'a>(
         .unwrap_or_else(|| panic!("no reference {original:?} in {:#?}", extraction.references))
 }
 
+/// `gitlab.com/<project>#N`, `!N` and `&N` parse as GitLab references and recommend the bare form.
+#[test_log::test]
+fn test_gitlab_host_prefixed_shorthand() {
+    let extraction = extract_refs_from_content(
+        "gitlab_host_shorthand",
+        r"
+// TODO gitlab.com/rigetti/qcs/services/compute-v2#173: nested project
+// TODO(gitlab.com/rigetti/qcs#174) two segments
+// TODO gitlab.com/rigetti/my.repo#175: dotted project
+// TODO gitlab.com/rigetti/qcs/services/compute-v2!176: MR
+// TODO gitlab.com/rigetti/qcs&177: epic
+// TODO gitlab.com/rigetti/my.repo!178: dotted MR
+// TODO gitlab.com/my.group/sub&179: dotted epic group
+",
+    );
+    assert!(
+        extraction.lint_violations.is_empty(),
+        "Expected no lint violations. Got: {:#?}",
+        extraction.lint_violations
+    );
+
+    let cases = [
+        (
+            "gitlab.com/rigetti/qcs/services/compute-v2#173",
+            gitlab_issue(Some("rigetti/qcs/services/compute-v2"), 173),
+            "rigetti/qcs/services/compute-v2#173",
+        ),
+        (
+            "gitlab.com/rigetti/qcs#174",
+            gitlab_issue(Some("rigetti/qcs"), 174),
+            "rigetti/qcs#174",
+        ),
+        (
+            "gitlab.com/rigetti/my.repo#175",
+            gitlab_issue(Some("rigetti/my.repo"), 175),
+            "rigetti/my.repo#175",
+        ),
+        (
+            "gitlab.com/rigetti/qcs/services/compute-v2!176",
+            gitlab_mr(Some("rigetti/qcs/services/compute-v2"), 176),
+            "rigetti/qcs/services/compute-v2!176",
+        ),
+        (
+            "gitlab.com/rigetti/qcs&177",
+            gitlab_epic(Some("rigetti/qcs"), 177),
+            "rigetti/qcs&177",
+        ),
+        (
+            "gitlab.com/rigetti/my.repo!178",
+            gitlab_mr(Some("rigetti/my.repo"), 178),
+            "rigetti/my.repo!178",
+        ),
+        (
+            "gitlab.com/my.group/sub&179",
+            gitlab_epic(Some("my.group/sub"), 179),
+            "my.group/sub&179",
+        ),
+    ];
+    for (original, kind, recommended) in cases {
+        let r = find_ref(&extraction, original);
+        assert_eq!(r.kind, kind, "kind for {original}");
+        assert_eq!(
+            r.recommended_format.as_deref(),
+            Some(recommended),
+            "recommended format for {original}"
+        );
+
+        let round_trip = extract_refs_from_content(
+            "gitlab_host_shorthand_round_trip",
+            &format!("// TODO {recommended}:\n"),
+        );
+        assert_eq!(
+            find_ref(&round_trip, recommended).kind,
+            kind,
+            "recommended format {recommended} must re-parse to the same kind"
+        );
+    }
+}
+
+/// Dots are valid in GitLab project names, so the bare rendered forms accept them too.
+#[test_log::test]
+fn test_bare_shorthand_accepts_dotted_project() {
+    let extraction = extract_refs_from_content(
+        "bare_dotted_project",
+        r"
+// TODO rigetti/my.repo#180: issue
+// TODO rigetti/my.repo!181: MR
+// TODO rigetti/my.group&182: epic
+",
+    );
+    assert_eq!(
+        find_ref(&extraction, "rigetti/my.repo#180").kind,
+        gitlab_issue(Some("rigetti/my.repo"), 180)
+    );
+    assert_eq!(
+        find_ref(&extraction, "rigetti/my.repo!181").kind,
+        gitlab_mr(Some("rigetti/my.repo"), 181)
+    );
+    assert_eq!(
+        find_ref(&extraction, "rigetti/my.group&182").kind,
+        gitlab_epic(Some("rigetti/my.group"), 182)
+    );
+}
+
+/// Host-prefixed shorthand that is ambiguous, malformed, or not a GitLab reference extracts nothing as GitLab.
+#[test_log::test]
+fn test_gitlab_host_prefixed_shorthand_rejections() {
+    let rejected = [
+        "gitlab.com/rigetti#190",
+        "gitlab.com/rigetti&191",
+        "https://gitlab.com/rigetti/qcs#192",
+        "gitlab.com/groups/rigetti/qcs#193",
+        "groups/rigetti/qcs#202",
+        "gitlab.com/rigetti/qcs#",
+        "gitlab.com//qcs#194",
+        "gitlab.com/rigetti/qcs#195x",
+        "gitlab.com/rigetti/qcs#99999999999",
+        "./foo#196",
+        "../foo#197",
+        "foo/.bar#198",
+        "foo/bar.#199",
+        "github.com/o/r/x#200",
+        "github.com/o/r&201",
+    ];
+    for token in rejected {
+        let extraction =
+            extract_refs_from_content("gitlab_host_rejections", &format!("// TODO {token}:\n"));
+        assert!(
+            !extraction
+                .references
+                .iter()
+                .any(|r| r.original_reference == token),
+            "{token} must not parse. Got: {:#?}",
+            extraction.references
+        );
+    }
+
+    let github = extract_refs_from_content("gitlab_host_github", "// TODO github.com/o/r#9:\n");
+    assert_eq!(
+        find_ref(&github, "github.com/o/r#9").kind,
+        github_issue(Some("o/r"), 9)
+    );
+}
+
+/// Dots are valid in GitLab group names, so `my.group#N` is a group work item.
+#[test_log::test]
+fn test_dotted_group_shorthand_is_work_item() {
+    let extraction = extract_refs_from_content(
+        "dotted_group_work_item",
+        "// TODO my.group#147: dotted group\n// TODO gitlab.com#148:\n// TODO groups#149:\n",
+    );
+    assert_eq!(
+        find_ref(&extraction, "my.group#147").kind,
+        TodoReferenceKind::GitLabWorkItem {
+            group: "my.group".to_string(),
+            number: 147
+        }
+    );
+    for token in ["gitlab.com#148", "groups#149"] {
+        assert!(
+            !extraction
+                .references
+                .iter()
+                .any(|r| r.original_reference == token),
+            "{token} must not parse"
+        );
+    }
+}
+
 /// `group#N` (a single path segment) is a group-level work item, not a project issue.
 #[test_log::test]
 fn test_bare_group_shorthand_is_work_item() {
