@@ -14,6 +14,7 @@ use todo_curator::{
     check_invalid_from_extraction, checker::ProjectDetection, checker::StatusChecker,
     extract_todos, CheckOutput,
 };
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -199,12 +200,26 @@ enum CheckKind {
     MrTodos,
 }
 
+fn default_log_level(ci: Option<std::ffi::OsString>) -> LevelFilter {
+    if ci.is_some_and(|value| !value.is_empty()) {
+        LevelFilter::INFO
+    } else {
+        LevelFilter::WARN
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
+    // Logs go to stderr so stdout carries only the check output (e.g. JSON).
+    // The level comes from RUST_LOG, defaulting to INFO if CI is non-empty and WARN otherwise.
     tracing_subscriber::fmt()
         .with_writer(io::stderr)
-        .with_env_filter(EnvFilter::from_default_env())
+        .with_env_filter(
+            EnvFilter::builder()
+                .with_default_directive(default_log_level(std::env::var_os("CI")).into())
+                .from_env_lossy(),
+        )
         .init();
 
     if cli.usage_spec {
@@ -826,6 +841,28 @@ async fn check_mr_todos(
 mod tests {
     use super::*;
     use std::collections::HashSet;
+    use std::ffi::OsString;
+
+    #[test]
+    fn default_log_level_is_info_when_ci_is_set() {
+        assert_eq!(
+            default_log_level(Some(OsString::from("true"))),
+            LevelFilter::INFO
+        );
+    }
+
+    #[test]
+    fn default_log_level_is_warn_when_ci_is_empty() {
+        assert_eq!(
+            default_log_level(Some(OsString::from(""))),
+            LevelFilter::WARN
+        );
+    }
+
+    #[test]
+    fn default_log_level_is_warn_when_ci_is_unset() {
+        assert_eq!(default_log_level(None), LevelFilter::WARN);
+    }
 
     fn local_mr_ref(number: u32) -> TodoReference {
         TodoReference::new(
