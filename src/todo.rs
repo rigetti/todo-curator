@@ -296,6 +296,22 @@ pub struct TodoExtractor {
     exclude_file_regex: Option<Regex>,
 }
 
+const PATH_SEGMENT: &str = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?";
+
+fn nested_path_regex(prefix: &str, sigil: &str) -> Regex {
+    Regex::new(&format!(
+        r"^{prefix}({PATH_SEGMENT}(?:/{PATH_SEGMENT})+){sigil}(\d+)$"
+    ))
+    .unwrap()
+}
+
+fn is_forge_host_path(path: &str) -> bool {
+    matches!(
+        path.split('/').next(),
+        Some("github.com" | "gitlab.com" | "groups")
+    )
+}
+
 fn local_gitlab_issue_pattern() -> Pattern {
     // Local GitLab issues: #123
     // TODO(#5): support local GitHub issues and PRs
@@ -415,9 +431,12 @@ fn gitlab_issue_rendered_pattern() -> Pattern {
     // NOTE: This must come AFTER GitHub patterns to avoid misclassifying github.com URLs
     // TODO(#5): support GitHub issues and PRs
     (
-        Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)#(\d+)$").unwrap(),
+        nested_path_regex("", "#"),
         Box::new(|caps: &regex::Captures<'_>| {
             let project = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&project) {
+                return None;
+            }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
                 kind: TodoReferenceKind::GitLabIssue {
@@ -434,9 +453,12 @@ fn gitlab_group_work_item_rendered_pattern() -> Pattern {
     // GitLab group-level work items in rendered format: group#123
     // Only a single path segment; `group/repo#123` is a project issue (above).
     (
-        Regex::new(r"^([a-zA-Z0-9_-]+)#(\d+)$").unwrap(),
+        Regex::new(&format!(r"^({PATH_SEGMENT})#(\d+)$")).unwrap(),
         Box::new(|caps: &regex::Captures<'_>| {
             let group = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&group) {
+                return None;
+            }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
                 kind: TodoReferenceKind::GitLabWorkItem { group, number },
@@ -487,9 +509,12 @@ fn gitlab_mr_url_pattern() -> Pattern {
 fn gitlab_mr_rendered_pattern() -> Pattern {
     // GitLab MRs in rendered format: group/subgroup/repo!123
     (
-        Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)!(\d+)$").unwrap(),
+        nested_path_regex("", "!"),
         Box::new(|caps: &regex::Captures<'_>| {
             let project = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&project) {
+                return None;
+            }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
                 kind: TodoReferenceKind::GitLabMr {
@@ -577,9 +602,12 @@ fn gitlab_epic_url_pattern() -> Pattern {
 fn gitlab_epic_rendered_pattern() -> Pattern {
     // GitLab epics in rendered format: group/subgroup/path&123
     (
-        Regex::new(r"^([a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)+)&(\d+)$").unwrap(),
+        nested_path_regex("", "&"),
         Box::new(|caps: &regex::Captures<'_>| {
             let group = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&group) {
+                return None;
+            }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
                 kind: TodoReferenceKind::GitLabEpic {
@@ -590,6 +618,62 @@ fn gitlab_epic_rendered_pattern() -> Pattern {
             })
         }),
     )
+}
+
+fn gitlab_host_shorthand_patterns() -> Vec<Pattern> {
+    // Host-prefixed shorthand, no schema: gitlab.com/group/repo#123, !123, and group/subgroup&123
+    let issue: Pattern = (
+        nested_path_regex(r"gitlab\.com/", "#"),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let project = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&project) {
+                return None;
+            }
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                recommended_format: Some(format!("{project}#{number}")),
+                kind: TodoReferenceKind::GitLabIssue {
+                    project: Some(project),
+                    number,
+                },
+            })
+        }),
+    );
+    let mr: Pattern = (
+        nested_path_regex(r"gitlab\.com/", "!"),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let project = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&project) {
+                return None;
+            }
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                recommended_format: Some(format!("{project}!{number}")),
+                kind: TodoReferenceKind::GitLabMr {
+                    project: Some(project),
+                    number,
+                },
+            })
+        }),
+    );
+    let epic: Pattern = (
+        nested_path_regex(r"gitlab\.com/", "&"),
+        Box::new(|caps: &regex::Captures<'_>| {
+            let group = caps.get(1)?.as_str().to_string();
+            if is_forge_host_path(&group) {
+                return None;
+            }
+            let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
+            Some(ParsedReference {
+                recommended_format: Some(format!("{group}&{number}")),
+                kind: TodoReferenceKind::GitLabEpic {
+                    group: Some(group),
+                    number,
+                },
+            })
+        }),
+    );
+    vec![issue, mr, epic]
 }
 
 impl Default for TodoExtractor {
@@ -636,7 +720,7 @@ impl TodoExtractor {
         )
         .unwrap();
 
-        let patterns: Vec<Pattern> = vec![
+        let mut patterns: Vec<Pattern> = vec![
             local_gitlab_issue_pattern(),
             gitlab_group_work_item_url_pattern(),
             gitlab_issue_url_pattern(),
@@ -653,6 +737,7 @@ impl TodoExtractor {
             gitlab_epic_url_pattern(),
             gitlab_epic_rendered_pattern(),
         ];
+        patterns.extend(gitlab_host_shorthand_patterns());
 
         let exclude_file_regex = if exclude_file_regex.trim().is_empty() {
             None

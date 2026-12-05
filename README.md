@@ -48,6 +48,7 @@ In each pattern, `#ref` must be a valid reference (see supported formats below).
   - this uses the "most specific" path, i.e. for `group/sub1/sub2/project`,
     the short-form epic reference only checks for epics in `group/sub1/sub2`.
 - full path to an epic: `group/subgroup&123`
+- path segments may contain `.` and `-`, but must start and end with an alphanumeric character or `_`.
 - group-level work-item: `group#123`
   - only a single-segment group is supported in this short form,
     since `group/subgroup#123` means a work-item in the project `group/subgroup`.
@@ -60,6 +61,9 @@ In each pattern, `#ref` must be a valid reference (see supported formats below).
   - Schema is optional (the reference can start with `gitlab.com` or `github.com`).
   - This works for GitLab work-items (project and group level), merge-requests, and epics, and for GitHub issues and pull-requests.
 - Shortened URL: `github.com/owner/repo#7`
+- Host-prefixed GitLab short forms (the recommended bare form is suggested):
+  `gitlab.com/group/repo#123`, `gitlab.com/group/repo!123`, `gitlab.com/group/subgroup&123`.
+  - At least two path segments are required.
 
 ## URL-shortening warnings
 
