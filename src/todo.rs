@@ -305,6 +305,11 @@ fn nested_path_regex(prefix: &str, sigil: &str) -> Regex {
     .unwrap()
 }
 
+/// Whether the first segment of `path` cannot start a project or group path.
+///
+/// `github.com` and `gitlab.com` are hosts, not namespaces.
+/// GitLab uses the `groups/` path segment in URLs (`gitlab.com/groups/<path>`)
+/// to distinguish groups from projects, so `groups` is reserved as a top-level namespace.
 fn is_reserved_first_segment(path: &str) -> bool {
     matches!(
         path.split('/').next(),
