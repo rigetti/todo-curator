@@ -363,7 +363,7 @@ type Pattern = (Regex, ExtractorFn);
 pub struct TodoExtractor {
     todo_ref_pattern: Regex,
     patterns: Vec<(Regex, ExtractorFn)>,
-    exclude_file_regex: Option<Regex>,
+    exclude_file_regexes: Vec<Regex>,
 }
 
 const PATH_SEGMENT: &str = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?";
@@ -775,6 +775,17 @@ impl TodoExtractor {
     }
 
     pub fn with_exclude_file_regex(exclude_file_regex: &str) -> anyhow::Result<Self> {
+        let exclude_file_regexes = if exclude_file_regex.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![Regex::new(exclude_file_regex)?]
+        };
+        Ok(Self::with_exclude_file_regexes(exclude_file_regexes))
+    }
+
+    /// Exclude files matching any of the compiled regexes, independently of the others.
+    #[must_use]
+    pub fn with_exclude_file_regexes(exclude_file_regexes: Vec<Regex>) -> Self {
         // Extract TODO reference candidates in two forms:
         // 1) TODO <single-ref>:
         // 2) TODO(<multiple-refs>) or TODO (<multiple-refs>)
@@ -825,19 +836,11 @@ impl TodoExtractor {
         ];
         patterns.extend(gitlab_host_shorthand_patterns());
 
-        let exclude_file_regex = if exclude_file_regex.trim().is_empty() {
-            None
-        } else {
-            Some(Regex::new(exclude_file_regex).map_err(|e| {
-                anyhow::anyhow!("Invalid --exclude-file-regex value '{exclude_file_regex}': {e}")
-            })?)
-        };
-
-        Ok(Self {
+        Self {
             todo_ref_pattern,
             patterns,
-            exclude_file_regex,
-        })
+            exclude_file_regexes,
+        }
     }
 
     /// Simplifies each reference token (such as a URL) outside of any source file.
@@ -1010,9 +1013,9 @@ impl TodoExtractor {
                 .to_string();
 
             if self
-                .exclude_file_regex
-                .as_ref()
-                .is_some_and(|pattern| pattern.is_match(&relative_file_path_str))
+                .exclude_file_regexes
+                .iter()
+                .any(|pattern| pattern.is_match(&relative_file_path_str))
             {
                 continue;
             }

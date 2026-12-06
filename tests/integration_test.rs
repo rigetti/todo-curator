@@ -740,6 +740,278 @@ fn test_lint_exclude_file_regexes() {
     );
 }
 
+#[test_log::test]
+fn test_independent_exclude_file_regexes() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "todo_curator_independent_exclusions_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    for name in ["A.rs", "B.rs", "b.rs", "keep.rs"] {
+        fs::write(temp_dir.join(name), "// FIXME\n").unwrap();
+    }
+
+    let extractor = TodoExtractor::with_exclude_file_regexes(vec![
+        regex::Regex::new(r"(?i)^(?P<file>a\.rs)$").unwrap(),
+        regex::Regex::new(r"(?x) ^ (?P<file>B) \.rs $ # comment").unwrap(),
+    ]);
+    let extraction = extractor.extract_from_directory(&temp_dir).unwrap();
+    let files: std::collections::BTreeSet<_> = extraction
+        .lint_violations
+        .iter()
+        .map(|violation| {
+            PathBuf::from(&violation.file_path)
+                .strip_prefix(&temp_dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(files, ["b.rs".to_string(), "keep.rs".to_string()].into());
+    assert!(TodoExtractor::with_exclude_file_regex("(").is_err());
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test_log::test]
+fn test_cli_default_and_additional_file_exclusions() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "todo_curator_cli_exclusions_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(temp_dir.join("nested")).unwrap();
+    for name in [
+        "CHANGELOG.md",
+        "nested/CHANGELOG.md",
+        "nested/package.lock",
+        "relint-config.yaml",
+        "relint.yml",
+        "mermaid-diagram.js",
+        "nested/relint.yml",
+        "nested/mermaid.js",
+        "CHANGELOG.md.bak",
+        "custom.rs",
+    ] {
+        fs::write(temp_dir.join(name), "// FIXME\n").unwrap();
+    }
+
+    let run = |args: &[&str], envs: &[(&str, &str)]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+            .arg("check-invalid")
+            .arg("--path")
+            .arg(&temp_dir)
+            .args(["--format", "json"])
+            .args(args)
+            .env_remove("TODO_CURATOR_EXCLUDE_FILE_REGEX")
+            .env_remove("TODO_CURATOR_EXCLUDE_FILE_DEFAULTS")
+            .envs(envs.iter().copied())
+            .output()
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["lint_violations"]
+            .as_array()
+            .map(|violations| {
+                violations
+                    .iter()
+                    .map(|violation| {
+                        PathBuf::from(violation["file_path"].as_str().unwrap())
+                            .strip_prefix(&temp_dir)
+                            .unwrap()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+            })
+            .unwrap_or_default()
+    };
+
+    let names = |files: &[&str]| {
+        files
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let included = [
+        "nested/relint.yml",
+        "nested/mermaid.js",
+        "CHANGELOG.md.bak",
+        "custom.rs",
+    ];
+    assert_eq!(run(&[], &[]), names(&included));
+    assert_eq!(
+        run(
+            &["--exclude-file-regex", "(?x) custom\\.rs$ # comment"],
+            &[]
+        ),
+        names(&included[..3])
+    );
+    assert_eq!(
+        run(&[], &[("TODO_CURATOR_EXCLUDE_FILE_REGEX", "custom\\.rs$")]),
+        names(&included[..3])
+    );
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-regex",
+                r"(?i)^(?P<file>CUSTOM)\.rs$",
+                "--exclude-file-regex",
+                r"(?x) ^ nested/ (?P<file>relint) \.yml$ # comment",
+            ],
+            &[],
+        ),
+        names(&included[1..3])
+    );
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-regex",
+                "custom\\.rs$",
+                "--exclude-file-regex",
+                "nested/relint",
+            ],
+            &[("TODO_CURATOR_EXCLUDE_FILE_REGEX", "mermaid")],
+        ),
+        names(&included[1..3])
+    );
+
+    let all = [
+        "CHANGELOG.md",
+        "nested/CHANGELOG.md",
+        "nested/package.lock",
+        "relint-config.yaml",
+        "relint.yml",
+        "mermaid-diagram.js",
+        "nested/relint.yml",
+        "nested/mermaid.js",
+        "CHANGELOG.md.bak",
+    ];
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-defaults",
+                "false",
+                "--exclude-file-regex",
+                "custom\\.rs$"
+            ],
+            &[]
+        ),
+        names(&all)
+    );
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-defaults",
+                "false",
+                "--exclude-file-regex",
+                "custom\\.rs$",
+                "--exclude-file-regex",
+                "CHANGELOG",
+            ],
+            &[],
+        ),
+        names(&[
+            "nested/package.lock",
+            "relint-config.yaml",
+            "relint.yml",
+            "mermaid-diagram.js",
+            "nested/relint.yml",
+            "nested/mermaid.js",
+        ])
+    );
+    assert_eq!(
+        run(&[], &[("TODO_CURATOR_EXCLUDE_FILE_DEFAULTS", "false")]),
+        names(&[&all[..], &["custom.rs"]].concat())
+    );
+    assert_eq!(
+        run(
+            &["--exclude-file-defaults", "true"],
+            &[("TODO_CURATOR_EXCLUDE_FILE_DEFAULTS", "false")]
+        ),
+        names(&included)
+    );
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test_log::test]
+fn test_check_invalid_rejects_invalid_exclusion_regex() {
+    for defaults in ["true", "false"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+            .arg("check-invalid")
+            .args(["--exclude-file-defaults", defaults])
+            .env("TODO_CURATOR_EXCLUDE_FILE_REGEX", "(")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("Invalid --exclude-file-regex value '('"));
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+        .arg("check-invalid")
+        .args(["--exclude-file-regex", "valid", "--exclude-file-regex", "("])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Invalid --exclude-file-regex value '('")
+    );
+}
+
+#[test]
+fn test_check_all_applies_multiple_file_exclusions() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "todo_curator_check_all_exclusions_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    for name in ["CHANGELOG.md", "first.rs", "second.rs"] {
+        fs::write(temp_dir.join(name), "// FIXME\n").unwrap();
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+        .arg("check-all")
+        .arg("-p")
+        .arg(&temp_dir)
+        .args([
+            "--exclude-file-regex",
+            "first",
+            "--exclude-file-regex",
+            "second",
+        ])
+        .current_dir(&temp_dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &temp_dir)
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+        .envs(GITHUB_NON_PR_ENV.iter().copied())
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(&temp_dir);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn test_check_closed_by_current_validates_multiple_exclusions() {
+    let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+        .arg("check-closed-by-current")
+        .args(["--exclude-file-regex", "valid", "--exclude-file-regex", "("])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .envs(GITHUB_NON_PR_ENV.iter().copied())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Invalid --exclude-file-regex value '('")
+    );
+}
+
 /// Test that duplicate walk entries (e.g. .gitlab-ci.yml) do not duplicate violations.
 #[test_log::test]
 fn test_lint_violations_are_deduplicated() {
@@ -2054,6 +2326,7 @@ fn run_search_ref(
         .env_remove("GITHUB_REPOSITORY")
         .env_remove("TODO_CURATOR_PATH")
         .env_remove("TODO_CURATOR_EXCLUDE_FILE_REGEX")
+        .env_remove("TODO_CURATOR_EXCLUDE_FILE_DEFAULTS")
         .env_remove("RUST_LOG");
     if let Some(project_path) = project_path {
         cmd.env("CI_PROJECT_PATH", project_path);
@@ -2413,6 +2686,52 @@ fn test_search_ref_honors_exclude_file_regex() {
 }
 
 #[test_log::test]
+fn test_search_ref_default_file_exclusions() {
+    let files = [
+        ("CHANGELOG.md", "// TODO #73: changelog\n"),
+        ("nested/CHANGELOG.md", "// TODO #73: nested\n"),
+        ("custom.rs", "// TODO #73: custom\n"),
+        ("keep.rs", "// TODO #73: keep\n"),
+    ];
+    let output = run_search_ref(
+        &files,
+        &["--exclude-file-regex", "custom", "#73"],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(stdout_of(&output), "./keep.rs:1:// TODO #73: keep\n");
+
+    let output = run_search_ref(
+        &files,
+        &[
+            "--exclude-file-regex",
+            "(?i)CUSTOM",
+            "--exclude-file-regex",
+            "keep",
+            "#73",
+        ],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+
+    let output = run_search_ref(
+        &files,
+        &[
+            "--exclude-file-defaults",
+            "false",
+            "--exclude-file-regex",
+            "custom",
+            "#73",
+        ],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(
+        stdout_of(&output),
+        "./CHANGELOG.md:1:// TODO #73: changelog\n./keep.rs:1:// TODO #73: keep\n./nested/CHANGELOG.md:1:// TODO #73: nested\n"
+    );
+}
+
+#[test_log::test]
 fn test_search_ref_exits_2_for_unrecognized_refs_regardless_of_their_number() {
     let files = [("refs.rs", SEARCH_REFS_FILE)];
     let one = run_search_ref(&files, &["garbage"], Some("foo/bar/baz"));
@@ -2446,6 +2765,21 @@ fn test_search_ref_rejects_invalid_arguments_with_exit_2() {
     assert_eq!(bad_regex.status.code(), Some(2));
     assert_eq!(bad_regex.stdout, b"");
     assert!(String::from_utf8_lossy(&bad_regex.stderr).contains("exclude-file-regex"));
+
+    let bad_second_regex = run_search_ref(
+        &files,
+        &[
+            "--exclude-file-regex",
+            "valid",
+            "--exclude-file-regex",
+            "(",
+            "#73",
+        ],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(bad_second_regex.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_second_regex.stderr)
+        .contains("Invalid --exclude-file-regex value '('"));
 }
 
 /// Run `check-invalid --format json` outside any git repository (so project
