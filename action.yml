@@ -17,7 +17,7 @@ inputs:
   command:
     description: >-
       todo-curator subcommand to run: check-all, check-closed, check-invalid,
-      check-mr-todos, or validate-auth. Set to an empty string to install
+      check-closed-by-current, or validate-auth. Set to an empty string to install
       without running anything.
 
       check-invalid needs no credentials. The reference-resolving checks need a
