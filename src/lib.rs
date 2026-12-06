@@ -255,7 +255,6 @@ mod tests {
         );
 
         assert_eq!(warnings.len(), 1);
-        // Must use github.com/ prefix even for same repo: bare #N parses as GitLab.
         assert_eq!(warnings[0].suggestion, "github.com/owner/repo#7");
     }
 
@@ -279,7 +278,6 @@ mod tests {
         );
 
         assert_eq!(warnings.len(), 1);
-        // Must use github.com/ prefix: bare owner/repo#N would be parsed as GitLab.
         assert_eq!(warnings[0].suggestion, "github.com/owner/repo#7");
     }
 }

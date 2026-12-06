@@ -118,7 +118,7 @@ enum Commands {
         alias = "expand-ref",
         about = "Print the full URL of each reference, the inverse of simplify-urls",
         long_about = "Print the full URL of each reference, the inverse of simplify-urls.\n\n\
-            Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
+            `#N` and `owner/repo#N` use the detected GitHub or GitLab forge; local `!N` and `&N` require a GitLab project.\n\
             References that cannot be resolved are reported on stderr, and the exit code is the number of failures."
     )]
     ExpandRefs {
@@ -139,7 +139,7 @@ enum Commands {
         about = "Print the TODO lines that reference any of the given items, in any spelling",
         long_about = "Print the TODO lines that reference any of the given items, in any spelling.\n\n\
             Output is like `grep -r`: `path:line:text` for matches and `path-line-text` for context.\n\
-            Local references (`#N`, `!N`, `&N`) are resolved against the GitLab project detected from the path.\n\
+            `#N` and `owner/repo#N` use the detected GitHub or GitLab forge; local `!N` and `&N` require a GitLab project.\n\
             Exit code: 0 if any line matched, 1 if none did, 2 on an error or an unresolvable reference."
     )]
     SearchRef {
@@ -678,21 +678,31 @@ impl CurrentMr {
                     repo: ref_repo,
                     number: ref_number,
                 },
-            ) => ref_number == number && ref_repo == repo,
+            ) => ref_number == number && ref_repo.eq_ignore_ascii_case(repo),
             (
                 Self::GitHub { repo, number },
                 TodoReferenceKind::GitHubIssueOrPr {
                     repo: ref_repo,
                     number: ref_number,
                 },
-            ) => ref_number == number && ref_repo.as_ref().is_none_or(|r| r == repo),
+            ) => {
+                ref_number == number
+                    && ref_repo
+                        .as_ref()
+                        .is_none_or(|r| r.eq_ignore_ascii_case(repo))
+            }
             (
-                Self::GitHub { number, .. },
-                TodoReferenceKind::GitLabIssue {
-                    project: None,
+                Self::GitHub { repo, number },
+                TodoReferenceKind::AmbiguousIssueOrPr {
+                    project,
                     number: ref_number,
                 },
-            ) => ref_number == number,
+            ) => {
+                ref_number == number
+                    && project
+                        .as_ref()
+                        .is_none_or(|p| p.eq_ignore_ascii_case(repo))
+            }
             _ => false,
         }
     }
@@ -700,26 +710,39 @@ impl CurrentMr {
     fn closes(&self, kind: &TodoReferenceKind, issue: u32) -> bool {
         match (self, kind) {
             (
-                Self::GitLab { .. },
+                Self::GitLab { project, .. },
                 TodoReferenceKind::GitLabIssue {
-                    project: None,
+                    project: ref_project,
                     number,
                 },
-            ) => *number == issue,
+            ) => *number == issue && ref_project.as_ref().is_none_or(|p| p == project),
             (
                 Self::GitHub { repo, .. },
                 TodoReferenceKind::GitHubIssueOrPr {
                     repo: ref_repo,
                     number,
                 },
-            ) => *number == issue && ref_repo.as_ref().is_none_or(|r| r == repo),
+            ) => {
+                *number == issue
+                    && ref_repo
+                        .as_ref()
+                        .is_none_or(|r| r.eq_ignore_ascii_case(repo))
+            }
             (
-                Self::GitHub { .. },
-                TodoReferenceKind::GitLabIssue {
-                    project: None,
-                    number,
+                Self::GitHub { repo, .. },
+                TodoReferenceKind::AmbiguousIssueOrPr { project, number },
+            ) => {
+                *number == issue
+                    && project
+                        .as_ref()
+                        .is_none_or(|p| p.eq_ignore_ascii_case(repo))
+            }
+            (
+                Self::GitLab {
+                    project: current, ..
                 },
-            ) => *number == issue,
+                TodoReferenceKind::AmbiguousIssueOrPr { project, number },
+            ) => *number == issue && project.as_ref().is_none_or(|p| p == current),
             _ => false,
         }
     }
@@ -976,7 +999,7 @@ mod tests {
         let repo = "rigetti/proj".to_string();
         let references: HashSet<_> = [
             github_ref(
-                TodoReferenceKind::GitLabIssue {
+                TodoReferenceKind::AmbiguousIssueOrPr {
                     project: None,
                     number: 5,
                 },
@@ -1008,5 +1031,76 @@ mod tests {
             MergeRequestItem::ClosingIssue { issue_number: 5, references }
                 if references.len() == 1 && references[0].original_reference == "#5"
         ));
+    }
+
+    #[test]
+    fn ambiguous_issue_scope_matches_only_the_current_project() {
+        let same = TodoReferenceKind::AmbiguousIssueOrPr {
+            project: Some("group/project".into()),
+            number: 5,
+        };
+        let other = TodoReferenceKind::AmbiguousIssueOrPr {
+            project: Some("group/other".into()),
+            number: 5,
+        };
+        let github = CurrentMr::GitHub {
+            repo: "Group/Project".into(),
+            number: 5,
+        };
+        let gitlab = CurrentMr::GitLab {
+            project: "group/project".into(),
+            iid: 10,
+        };
+        assert!(github.closes(&same, 5));
+        assert!(github.is_referenced_by(&same));
+        assert!(!github.closes(&other, 5));
+        assert!(!github.is_referenced_by(&other));
+        assert!(gitlab.closes(&same, 5));
+        assert!(!gitlab.closes(&other, 5));
+        assert!(!gitlab.is_referenced_by(&same));
+        assert!(gitlab.closes(
+            &TodoReferenceKind::GitLabIssue {
+                project: Some("group/project".into()),
+                number: 5
+            },
+            5
+        ));
+    }
+
+    #[test]
+    fn closed_output_does_not_group_different_forges_together() {
+        let output = CheckOutput::from_result(
+            todo_curator::checker::CheckResult {
+                closed: vec![
+                    todo_curator::checker::ClosedReference {
+                        reference: github_ref(
+                            TodoReferenceKind::GitHubIssueOrPr {
+                                repo: Some("owner/repo".into()),
+                                number: 7,
+                            },
+                            "github.com/owner/repo#7",
+                        ),
+                        title: "GitHub issue".into(),
+                    },
+                    todo_curator::checker::ClosedReference {
+                        reference: github_ref(
+                            TodoReferenceKind::GitLabIssue {
+                                project: Some("owner/repo".into()),
+                                number: 7,
+                            },
+                            "gitlab.com/owner/repo#7",
+                        ),
+                        title: "GitLab issue".into(),
+                    },
+                ],
+                not_found: Vec::new(),
+            },
+            Vec::new(),
+        );
+        let mut text = Vec::new();
+        print_text_output(&mut text, &output).unwrap();
+        let text = String::from_utf8(text).unwrap();
+        assert!(text.contains("github.com/owner/repo#7: GitHub issue"));
+        assert!(text.contains("gitlab.com/owner/repo#7: GitLab issue"));
     }
 }

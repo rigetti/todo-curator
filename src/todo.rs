@@ -45,6 +45,11 @@ pub struct ExtractionResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TodoReferenceKind {
+    /// `#N` or `owner/repo#N`, resolved against the detected forge.
+    AmbiguousIssueOrPr {
+        project: Option<String>,
+        number: u32,
+    },
     GitLabIssue {
         project: Option<String>,
         number: u32,
@@ -75,8 +80,8 @@ pub enum TodoReferenceKind {
 impl TodoReferenceKind {
     /// The canonical identity of the item, independent of how it was spelled.
     ///
-    /// Local references (`#N`, `!N`, `&N`) are resolved against `project_detection`,
-    /// and yield `None` unless it is a GitLab project.
+    /// Bare `#N` and two-segment `owner/repo#N` references resolve against the
+    /// detected forge; local `!N` and `&N` require a GitLab project.
     /// A GitHub pull request is normalized to `GitHubIssueOrPr`,
     /// since issues and pull requests share one number space.
     #[must_use]
@@ -90,22 +95,20 @@ impl TodoReferenceKind {
             _ => None,
         };
         Some(match self {
-            Self::GitLabIssue { project, number } => match project {
-                Some(project) => Self::GitLabIssue {
-                    project: Some(project.clone()),
+            Self::AmbiguousIssueOrPr { project, number } => match project_detection {
+                ProjectDetection::GitHub(repo) => Self::GitHubIssueOrPr {
+                    repo: Some(project.as_deref().unwrap_or(repo).to_ascii_lowercase()),
                     number: *number,
                 },
-                None => match project_detection {
-                    ProjectDetection::GitHub(_) => Self::GitHubIssueOrPr {
-                        repo: local_github_project(),
-                        number: *number,
-                    },
-                    ProjectDetection::GitLab(_) => Self::GitLabIssue {
-                        project: local_project(),
-                        number: *number,
-                    },
-                    ProjectDetection::None => return None,
+                ProjectDetection::GitLab(current) => Self::GitLabIssue {
+                    project: Some(project.clone().unwrap_or_else(|| current.clone())),
+                    number: *number,
                 },
+                ProjectDetection::None => return None,
+            },
+            Self::GitLabIssue { project, number } => Self::GitLabIssue {
+                project: Some(project.clone().or_else(local_project)?),
+                number: *number,
             },
             Self::GitLabMr { project, number } => Self::GitLabMr {
                 project: Some(project.clone().or_else(local_project)?),
@@ -121,13 +124,13 @@ impl TodoReferenceKind {
             Self::GitLabWorkItem { .. } => self.clone(),
             Self::GitHubIssueOrPr { repo, number } => Self::GitHubIssueOrPr {
                 repo: Some(match repo {
-                    Some(repo) => repo.clone(),
-                    None => local_github_project()?,
+                    Some(repo) => repo.to_ascii_lowercase(),
+                    None => local_github_project()?.to_ascii_lowercase(),
                 }),
                 number: *number,
             },
             Self::GitHubPr { repo, number } => Self::GitHubIssueOrPr {
-                repo: Some(repo.clone()),
+                repo: Some(repo.to_ascii_lowercase()),
                 number: *number,
             },
         })
@@ -169,7 +172,26 @@ impl TodoReference {
 
     #[must_use]
     pub fn display(&self) -> String {
+        match &self.kind {
+            TodoReferenceKind::GitHubIssueOrPr {
+                repo: Some(repo),
+                number,
+            }
+            | TodoReferenceKind::GitHubPr { repo, number } => {
+                return format!("github.com/{repo}#{number}");
+            }
+            TodoReferenceKind::GitLabIssue {
+                project: Some(project),
+                number,
+            } if project.split('/').count() == 2 => {
+                return format!("gitlab.com/{project}#{number}");
+            }
+            _ => {}
+        }
         let (scope, sigil, number) = match &self.kind {
+            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => {
+                (project.as_deref(), '#', number)
+            }
             TodoReferenceKind::GitLabIssue {
                 project, number, ..
             } => (project.as_deref(), '#', number),
@@ -211,8 +233,8 @@ impl TodoReference {
 
     /// The canonical `https://` URL of this reference.
     ///
-    /// Local references (`#N`, `!N`, `&N`) are resolved against `project_detection`,
-    /// and yield `None` unless it is a GitLab project.
+    /// Bare and two-segment issue references resolve against the detected
+    /// forge; local `!N` and `&N` require a GitLab project.
     #[must_use]
     pub fn expand_url(&self, project_detection: &ProjectDetection) -> Option<String> {
         let local_project = || match project_detection {
@@ -220,6 +242,17 @@ impl TodoReference {
             _ => None,
         };
         Some(match &self.kind {
+            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => match project_detection {
+                ProjectDetection::GitHub(repo) => {
+                    let repo = project.as_deref().unwrap_or(repo);
+                    format!("https://github.com/{repo}/issues/{number}")
+                }
+                ProjectDetection::GitLab(current) => {
+                    let project = project.as_deref().unwrap_or(current);
+                    format!("https://gitlab.com/{project}/-/work_items/{number}")
+                }
+                ProjectDetection::None => return None,
+            },
             TodoReferenceKind::GitLabIssue { project, number } => {
                 let project = project.as_deref().or_else(local_project)?;
                 format!("https://gitlab.com/{project}/-/work_items/{number}")
@@ -239,7 +272,13 @@ impl TodoReference {
                 format!("https://gitlab.com/groups/{group}/-/work_items/{number}")
             }
             TodoReferenceKind::GitHubIssueOrPr { repo, number } => {
-                let repo = repo.as_deref()?;
+                let repo = match repo {
+                    Some(repo) => repo.as_str(),
+                    None => match project_detection {
+                        ProjectDetection::GitHub(repo) => repo.as_str(),
+                        _ => return None,
+                    },
+                };
                 format!("https://github.com/{repo}/issues/{number}")
             }
             TodoReferenceKind::GitHubPr { repo, number } => {
@@ -263,6 +302,12 @@ impl TodoReference {
             } => {
                 if project_detection.matches_gitlab(project) {
                     format!("#{number}")
+                } else if project.split('/').count() == 2 {
+                    if matches!(project_detection, ProjectDetection::GitLab(_)) {
+                        format!("{project}#{number}")
+                    } else {
+                        format!("gitlab.com/{project}#{number}")
+                    }
                 } else {
                     base_suggestion.to_string()
                 }
@@ -292,6 +337,9 @@ impl TodoReference {
             _ => base_suggestion.to_string(),
         };
 
+        if suggestion == self.original_reference {
+            return None;
+        }
         Some(ReferenceWarning {
             reference: self.clone(),
             original: self.original_reference.clone(),
@@ -337,15 +385,21 @@ fn is_reserved_first_segment(path: &str) -> bool {
     )
 }
 
-fn local_gitlab_issue_pattern() -> Pattern {
-    // Local GitLab issues: #123
-    // TODO(#5): support local GitHub issues and PRs
+fn gitlab_issue_short_form(project: &str, number: u32) -> String {
+    if project.split('/').count() == 2 {
+        format!("gitlab.com/{project}#{number}")
+    } else {
+        format!("{project}#{number}")
+    }
+}
+
+fn ambiguous_issue_or_pr_pattern() -> Pattern {
     (
         Regex::new(r"^#(\d+)$").unwrap(),
         Box::new(|caps: &regex::Captures<'_>| {
             let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
-                kind: TodoReferenceKind::GitLabIssue {
+                kind: TodoReferenceKind::AmbiguousIssueOrPr {
                     project: None,
                     number,
                 },
@@ -404,7 +458,7 @@ fn gitlab_issue_url_pattern() -> Pattern {
                     project: Some(project.clone()),
                     number,
                 },
-                recommended_format: Some(format!("{project}#{number}")),
+                recommended_format: Some(gitlab_issue_short_form(&project, number)),
             })
         }),
     )
@@ -420,15 +474,12 @@ fn github_issue_url_pattern() -> Pattern {
             let repo = caps.get(1)?.as_str().to_string();
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
-                    kind: TodoReferenceKind::GitHubIssueOrPr {
-                        repo: Some(repo.clone()),
-                        number,
-                    },
-                    recommended_format: // Always use github.com/ prefix: bare owner/repo#N or #N would
-                    // be misinterpreted as GitLab refs by the parser.
-                    // TODO(#5): support GitHub "short" refs
-                    Some(format!("github.com/{repo}#{number}")),
-                })
+                kind: TodoReferenceKind::GitHubIssueOrPr {
+                    repo: Some(repo.clone()),
+                    number,
+                },
+                recommended_format: Some(format!("github.com/{repo}#{number}")),
+            })
         }),
     )
 }
@@ -451,10 +502,8 @@ fn github_issue_shorthand_pattern() -> Pattern {
     )
 }
 
-fn gitlab_issue_rendered_pattern() -> Pattern {
-    // GitLab issues in rendered format: group/subgroup/repo#123
-    // NOTE: This must come AFTER GitHub patterns to avoid misclassifying github.com URLs
-    // TODO(#5): support GitHub issues and PRs
+fn project_issue_rendered_pattern() -> Pattern {
+    // Two-segment project paths exist on both forges; longer paths are GitLab-only.
     (
         nested_path_regex("", "#"),
         Box::new(|caps: &regex::Captures<'_>| {
@@ -464,9 +513,16 @@ fn gitlab_issue_rendered_pattern() -> Pattern {
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
-                kind: TodoReferenceKind::GitLabIssue {
-                    project: Some(project),
-                    number,
+                kind: if project.split('/').count() == 2 {
+                    TodoReferenceKind::AmbiguousIssueOrPr {
+                        project: Some(project),
+                        number,
+                    }
+                } else {
+                    TodoReferenceKind::GitLabIssue {
+                        project: Some(project),
+                        number,
+                    }
                 },
                 recommended_format: None,
             })
@@ -656,7 +712,7 @@ fn gitlab_host_shorthand_patterns() -> Vec<Pattern> {
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
-                recommended_format: Some(format!("{project}#{number}")),
+                recommended_format: Some(gitlab_issue_short_form(&project, number)),
                 kind: TodoReferenceKind::GitLabIssue {
                     project: Some(project),
                     number,
@@ -746,12 +802,12 @@ impl TodoExtractor {
         .unwrap();
 
         let mut patterns: Vec<Pattern> = vec![
-            local_gitlab_issue_pattern(),
+            ambiguous_issue_or_pr_pattern(),
             gitlab_group_work_item_url_pattern(),
             gitlab_issue_url_pattern(),
             github_issue_url_pattern(),
             github_issue_shorthand_pattern(),
-            gitlab_issue_rendered_pattern(),
+            project_issue_rendered_pattern(),
             gitlab_group_work_item_rendered_pattern(),
             local_gitlab_mr_pattern(),
             gitlab_mr_url_pattern(),
@@ -1017,8 +1073,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn resolves_bare_reference_as_github_issue_in_github_project() {
-        let kind = TodoReferenceKind::GitLabIssue {
+    fn resolves_bare_reference_in_either_forge() {
+        let kind = TodoReferenceKind::AmbiguousIssueOrPr {
             project: None,
             number: 71,
         };
@@ -1031,6 +1087,95 @@ mod tests {
                 repo: Some("rigetti/todo-curator".to_string()),
                 number: 71,
             })
+        );
+        assert_eq!(
+            kind.resolve(&ProjectDetection::GitLab("group/project".to_string())),
+            Some(TodoReferenceKind::GitLabIssue {
+                project: Some("group/project".to_string()),
+                number: 71,
+            })
+        );
+        assert_eq!(kind.resolve(&ProjectDetection::None), None);
+    }
+
+    #[test]
+    fn resolves_and_expands_qualified_references_using_the_detected_forge() {
+        let extractor = TodoExtractor::new();
+        let github = ProjectDetection::GitHub("other/repo".to_string());
+        let gitlab = ProjectDetection::GitLab("other/repo".to_string());
+        let qualified = TodoReferenceKind::AmbiguousIssueOrPr {
+            project: Some("Owner/Repo".to_string()),
+            number: 7,
+        };
+        assert_eq!(
+            extractor.parse_token("Owner/Repo#7").unwrap().kind,
+            qualified
+        );
+        assert_eq!(
+            qualified.resolve(&github),
+            extractor.resolve_token("github.com/owner/repo#7", &github)
+        );
+        assert_eq!(
+            qualified.resolve(&gitlab),
+            extractor.resolve_token("gitlab.com/Owner/Repo#7", &gitlab)
+        );
+        assert_eq!(qualified.resolve(&ProjectDetection::None), None);
+
+        let refs = vec!["#7".to_string(), "Owner/Repo#7".to_string()];
+        assert_eq!(
+            extractor.expand_refs(&refs, &github).0,
+            [
+                "https://github.com/other/repo/issues/7",
+                "https://github.com/Owner/Repo/issues/7"
+            ]
+        );
+        assert_eq!(
+            extractor.expand_refs(&refs, &gitlab).0,
+            [
+                "https://gitlab.com/other/repo/-/work_items/7",
+                "https://gitlab.com/Owner/Repo/-/work_items/7"
+            ]
+        );
+        assert_eq!(
+            extractor
+                .expand_refs(&refs, &ProjectDetection::None)
+                .1
+                .len(),
+            2
+        );
+
+        assert!(matches!(
+            extractor.parse_token("group/sub/project#7").unwrap().kind,
+            TodoReferenceKind::GitLabIssue { .. }
+        ));
+        assert!(matches!(
+            extractor
+                .parse_token("gitlab.com/Owner/Repo#7")
+                .unwrap()
+                .kind,
+            TodoReferenceKind::GitLabIssue { .. }
+        ));
+    }
+
+    #[test]
+    fn gitlab_shortening_keeps_forge_when_context_is_not_gitlab() {
+        let extractor = TodoExtractor::new();
+        let input = "https://gitlab.com/owner/repo/-/issues/7".to_string();
+        let refs = [input];
+        for detection in [
+            ProjectDetection::None,
+            ProjectDetection::GitHub("other/repo".into()),
+        ] {
+            assert_eq!(
+                extractor.simplify_urls(&refs, &detection).0,
+                ["gitlab.com/owner/repo#7"]
+            );
+        }
+        assert_eq!(
+            extractor
+                .simplify_urls(&refs, &ProjectDetection::GitLab("other/repo".into()))
+                .0,
+            ["owner/repo#7"]
         );
     }
 }

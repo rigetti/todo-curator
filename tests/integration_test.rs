@@ -818,11 +818,7 @@ fn test_extractor_multiple_todos_on_one_line() {
             refs.iter().any(|r| matches!(
                 r,
                 TodoReference {
-                    kind: TodoReferenceKind::GitLabIssue {
-                        project: None,
-                        number: n,
-                        ..
-                    },
+                    kind: TodoReferenceKind::AmbiguousIssueOrPr { project: None, number: n },
                     ..
                 } if *n == number
             )),
@@ -899,7 +895,13 @@ fn test_parenthesized_todo_extraction() {
         .collect();
 
     let expected = [
-        ("TODO(#100)", gitlab_issue(None, 100)),
+        (
+            "TODO(#100)",
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: None,
+                number: 100,
+            },
+        ),
         (
             "TODO(rigetti/qcs/magneto#200)",
             gitlab_issue(Some("rigetti/qcs/magneto"), 200),
@@ -918,7 +920,13 @@ fn test_parenthesized_todo_extraction() {
             "TODO(rigetti/qcs/services&700)",
             gitlab_epic(Some("rigetti/qcs/services"), 700),
         ),
-        ("TODO (#800)", gitlab_issue(None, 800)),
+        (
+            "TODO (#800)",
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: None,
+                number: 800,
+            },
+        ),
         (
             "TODO (rigetti/qcs/magneto#810)",
             gitlab_issue(Some("rigetti/qcs/magneto"), 810),
@@ -929,9 +937,27 @@ fn test_parenthesized_todo_extraction() {
         ),
         ("TODO (!830)", gitlab_mr(None, 830)),
         ("TODO (&840)", gitlab_epic(None, 840)),
-        ("#7 from comma-delimited TODO list", gitlab_issue(None, 7)),
-        ("#8 from comma-delimited TODO list", gitlab_issue(None, 8)),
-        ("#9 from comma-delimited TODO list", gitlab_issue(None, 9)),
+        (
+            "#7 from comma-delimited TODO list",
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: None,
+                number: 7,
+            },
+        ),
+        (
+            "#8 from comma-delimited TODO list",
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: None,
+                number: 8,
+            },
+        ),
+        (
+            "#9 from comma-delimited TODO list",
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: None,
+                number: 9,
+            },
+        ),
         (
             "rigetti/qcs/magneto#10 from comma-delimited TODO list",
             gitlab_issue(Some("rigetti/qcs/magneto"), 10),
@@ -1012,7 +1038,7 @@ fn test_gitlab_work_item_url_extraction() {
     );
 }
 
-/// Test shorthand disambiguation: owner/repo#N is GitLab-style, github.com/owner/repo#N is GitHub-style.
+/// Two-segment shorthand is ambiguous; host-prefixed shorthand is not.
 #[test_log::test]
 fn test_cross_project_shorthand_disambiguation() {
     let temp_dir = std::env::temp_dir().join("todo_curator_cross_project_shorthand_test");
@@ -1020,7 +1046,7 @@ fn test_cross_project_shorthand_disambiguation() {
     fs::create_dir_all(&temp_dir).unwrap();
 
     let content = r"
-// TODO owner/repo#7: rendered shorthand resolves as GitLab issue
+// TODO owner/repo#7: forge-ambiguous shorthand
 // TODO github.com/owner/repo#7: explicit GitHub shorthand
 ";
 
@@ -1048,7 +1074,7 @@ fn test_cross_project_shorthand_disambiguation() {
         refs.iter().any(|r| matches!(
             r,
             TodoReference {
-                kind: TodoReferenceKind::GitLabIssue {
+                kind: TodoReferenceKind::AmbiguousIssueOrPr {
                     project: Some(p),
                     number: 7,
                     ..
@@ -1057,7 +1083,7 @@ fn test_cross_project_shorthand_disambiguation() {
             }
             if p == "owner/repo"
         )),
-        "owner/repo#7 should parse as GitLabIssue. Got: {refs:#?}"
+        "owner/repo#7 should be ambiguous. Got: {refs:#?}"
     );
 
     assert!(
@@ -1179,7 +1205,7 @@ fn find_ref<'a>(
         .unwrap_or_else(|| panic!("no reference {original:?} in {:#?}", extraction.references))
 }
 
-/// `gitlab.com/<project>#N`, `!N` and `&N` parse as GitLab references and recommend the bare form.
+/// Host-prefixed references retain an unambiguous recommended form.
 #[test_log::test]
 fn test_gitlab_host_prefixed_shorthand() {
     let extraction = extract_refs_from_content(
@@ -1209,12 +1235,12 @@ fn test_gitlab_host_prefixed_shorthand() {
         (
             "gitlab.com/rigetti/qcs#174",
             gitlab_issue(Some("rigetti/qcs"), 174),
-            "rigetti/qcs#174",
+            "gitlab.com/rigetti/qcs#174",
         ),
         (
             "gitlab.com/rigetti/my.repo#175",
             gitlab_issue(Some("rigetti/my.repo"), 175),
-            "rigetti/my.repo#175",
+            "gitlab.com/rigetti/my.repo#175",
         ),
         (
             "gitlab.com/rigetti/qcs/services/compute-v2!176",
@@ -1250,10 +1276,11 @@ fn test_gitlab_host_prefixed_shorthand() {
             "gitlab_host_shorthand_round_trip",
             &format!("// TODO {recommended}:\n"),
         );
+        let detection = ProjectDetection::GitLab("other/project".to_string());
         assert_eq!(
-            find_ref(&round_trip, recommended).kind,
-            kind,
-            "recommended format {recommended} must re-parse to the same kind"
+            find_ref(&round_trip, recommended).resolve(&detection),
+            kind.resolve(&detection),
+            "recommended format {recommended} must resolve to the same kind"
         );
     }
 }
@@ -1271,7 +1298,10 @@ fn test_bare_shorthand_accepts_dotted_project() {
     );
     assert_eq!(
         find_ref(&extraction, "rigetti/my.repo#180").kind,
-        gitlab_issue(Some("rigetti/my.repo"), 180)
+        TodoReferenceKind::AmbiguousIssueOrPr {
+            project: Some("rigetti/my.repo".to_string()),
+            number: 180,
+        }
     );
     assert_eq!(
         find_ref(&extraction, "rigetti/my.repo!181").kind,
@@ -1498,7 +1528,10 @@ fn test_work_item_parsing_does_not_regress_issues_and_epics() {
     );
     assert_eq!(
         find_ref(&extraction, "group/proj#4").kind,
-        issue("group/proj", 4)
+        TodoReferenceKind::AmbiguousIssueOrPr {
+            project: Some("group/proj".to_string()),
+            number: 4
+        }
     );
     assert_eq!(
         find_ref(&extraction, "x/y&5").kind,
@@ -1544,7 +1577,7 @@ fn test_work_item_with_other_refs_on_one_line() {
     );
     assert!(matches!(
         find_ref(&extraction, "group/proj#4").kind,
-        TodoReferenceKind::GitLabIssue {
+        TodoReferenceKind::AmbiguousIssueOrPr {
             project: Some(_),
             number: 4
         }
@@ -1555,7 +1588,7 @@ fn test_work_item_with_other_refs_on_one_line() {
     ));
     assert!(matches!(
         find_ref(&extraction, "#7").kind,
-        TodoReferenceKind::GitLabIssue {
+        TodoReferenceKind::AmbiguousIssueOrPr {
             project: None,
             number: 7
         }
@@ -1638,7 +1671,8 @@ fn run_url_command(
     fs::create_dir_all(&dir).expect("Failed to create temp dir");
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-curator"));
     cmd.arg(subcommand).arg("-p").arg(&dir).args(args);
-    cmd.env_remove("CI_PROJECT_PATH");
+    cmd.env_remove("CI_PROJECT_PATH")
+        .env_remove("GITHUB_REPOSITORY");
     if let Some(project_path) = project_path {
         cmd.env("CI_PROJECT_PATH", project_path);
     }
@@ -1705,7 +1739,7 @@ fn test_simplify_url_uses_detected_project() {
 #[test_log::test]
 fn test_simplify_url_without_detected_project_keeps_project_path() {
     let output = run_simplify_url(&["https://gitlab.com/foo/bar/-/issues/9"], None);
-    assert_eq!(stdout_of(&output), "foo/bar#9\n");
+    assert_eq!(stdout_of(&output), "gitlab.com/foo/bar#9\n");
 }
 
 #[test_log::test]
@@ -1720,7 +1754,10 @@ fn test_simplify_url_reports_unrecognized_urls_but_prints_the_rest() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "foo/bar#9\n");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "gitlab.com/foo/bar#9\n"
+    );
     assert!(stderr.contains("https://example.com/not/a/reference"));
     assert!(stderr.contains("https://github.com/foo/bar/pull/7/files"));
     assert!(!stderr.contains("unrecognized subcommand"));
@@ -1744,7 +1781,7 @@ fn test_simplify_url_requires_at_least_one_url() {
 fn test_expand_refs_expands_qualified_references_in_order() {
     let output = run_expand_refs(
         &[
-            "foo/bar#9",
+            "gitlab.com/foo/bar#9",
             "foo/bar!5",
             "foo/sub&3",
             "foo#146",
@@ -1777,7 +1814,7 @@ fn test_expand_refs_resolves_local_references_from_detected_project() {
 
 #[test_log::test]
 fn test_expand_refs_reports_local_references_without_detected_project() {
-    let output = run_expand_refs(&["foo/bar#9", "#9", "!5"], None);
+    let output = run_expand_refs(&["gitlab.com/foo/bar#9", "#9", "!5"], None);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
@@ -1809,7 +1846,7 @@ fn test_expand_refs_normalizes_existing_urls() {
 
 #[test_log::test]
 fn test_expand_refs_reports_unrecognized_references_but_prints_the_rest() {
-    let output = run_expand_refs(&["foo/bar#9", "not a ref", ""], None);
+    let output = run_expand_refs(&["gitlab.com/foo/bar#9", "not a ref", ""], None);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "STDERR:\n{stderr}");
     assert_eq!(
@@ -1920,6 +1957,7 @@ fn run_search_ref(
     cmd.arg("search-ref").args(args).current_dir(&dir);
     cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
     cmd.env_remove("CI_PROJECT_PATH")
+        .env_remove("GITHUB_REPOSITORY")
         .env_remove("TODO_CURATOR_PATH")
         .env_remove("TODO_CURATOR_EXCLUDE_FILE_REGEX")
         .env_remove("RUST_LOG");
@@ -2082,6 +2120,53 @@ fn test_search_ref_treats_github_issue_and_pull_urls_as_the_same_item() {
 ./gh.rs:3:// TODO github.com/foo/bar#7: short
 "
     );
+}
+
+#[test_log::test]
+fn test_search_ref_resolves_ambiguous_forms_by_forge() {
+    let dir = std::env::temp_dir().join(format!(
+        "todo_curator_search_ambiguous_{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let file = dir.join("refs.rs");
+    fs::write(
+        &file,
+        "// TODO #7: local\n\
+         // TODO owner/repo#7: qualified\n\
+         // TODO github.com/owner/repo#7: github\n\
+         // TODO gitlab.com/owner/repo#7: gitlab\n",
+    )
+    .unwrap();
+
+    for (detection, expected, excluded) in [
+        (
+            ProjectDetection::GitHub("OWNER/REPO".into()),
+            "github",
+            "gitlab",
+        ),
+        (
+            ProjectDetection::GitLab("owner/repo".into()),
+            "gitlab",
+            "github",
+        ),
+    ] {
+        let result = todo_curator::search::search_refs(
+            &dir,
+            &["owner/repo#7".into()],
+            &detection,
+            "",
+            todo_curator::search::Context::default(),
+        )
+        .unwrap();
+        assert!(result.unresolved.is_empty());
+        assert!(result.output.contains("local"));
+        assert!(result.output.contains("qualified"));
+        assert!(result.output.contains(expected));
+        assert!(!result.output.contains(excluded));
+    }
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap();
 }
 
 #[test_log::test]
@@ -2285,6 +2370,7 @@ fn run_json_check_outside_repo(name: &str, rust_log: Option<&str>) -> String {
         .arg("--format")
         .arg("json")
         .env_remove("CI_PROJECT_PATH")
+        .env_remove("GITHUB_REPOSITORY")
         .env("NO_COLOR", "1")
         .current_dir(&temp_dir);
     match rust_log {

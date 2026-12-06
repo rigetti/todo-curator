@@ -38,10 +38,17 @@ In each pattern, `#ref` must be a valid reference (see supported formats below).
 
 ## Supported reference formats
 
+### GitHub and GitLab
+
+- issue (or GitHub pull request) in the current repository: `#123`
+- issue (or GitHub pull request) in another repository: `owner/repo#123`
+  - These forms use the detected forge. Use `github.com/owner/repo#123` or
+    `gitlab.com/group/project#123` to specify a forge explicitly.
+  - Without a detected forge, ambiguous references cannot be resolved.
+
 ### GitLab only
 
-- work-item in the current repo: `#123`
-- work-item in another repo: `group/subgroup/repo#123`
+- work-item in a nested project: `group/subgroup/repo#123`
 - merge request for the current repo: `!123`
 - merge request in another repo: `group/subgroup/repo!123`
 - epic under the current project's supgroup: `&123`
@@ -51,17 +58,17 @@ In each pattern, `#ref` must be a valid reference (see supported formats below).
 - path segments may contain `.` and `-`, but must start and end with an alphanumeric character or `_`.
 - group-level work-item: `group#123`
   - only a single-segment group is supported in this short form,
-    since `group/subgroup#123` means a work-item in the project `group/subgroup`.
+    since `group/subgroup#123` denotes a project item on the detected forge.
   - the full URL form `gitlab.com/groups/group/subgroup/-/work_items/123` supports nested groups.
   - checked via the GitLab GraphQL API.
 
-### GitHub and GitLab
+### Explicit host formats
 
 - Full URL: `https://gitlab.com/group/subgroup/repo/-/issues/123`
   - Schema is optional (the reference can start with `gitlab.com` or `github.com`).
   - This works for GitLab work-items (project and group level), merge-requests, and epics, and for GitHub issues and pull-requests.
 - Shortened URL: `github.com/owner/repo#7`
-- Host-prefixed GitLab short forms (the recommended bare form is suggested):
+- Host-prefixed GitLab short forms (the bare form is suggested when unambiguous):
   `gitlab.com/group/repo#123`, `gitlab.com/group/repo!123`, `gitlab.com/group/subgroup&123`.
   - At least two path segments are required.
 

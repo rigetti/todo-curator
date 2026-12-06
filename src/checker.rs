@@ -479,13 +479,22 @@ impl StatusChecker {
         reference: &TodoReference,
     ) -> Result<Option<ClosedReference>> {
         match &reference.kind {
-            TodoReferenceKind::GitLabIssue {
-                project: None,
-                number,
-            } if matches!(default_project, ProjectDetection::GitHub(_)) => {
-                self.check_github_issue(default_project, reference, None, *number)
-                    .await
-            }
+            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => match default_project {
+                ProjectDetection::GitHub(_) => {
+                    self.check_github_issue(default_project, reference, project.as_deref(), *number)
+                        .await
+                }
+                ProjectDetection::GitLab(_) => {
+                    self.check_gitlab_issue(default_project, reference, project.as_deref(), *number)
+                        .await
+                }
+                ProjectDetection::None => {
+                    anyhow::bail!(
+                        "Cannot resolve {} without a detected forge",
+                        reference.display()
+                    )
+                }
+            },
             TodoReferenceKind::GitLabIssue {
                 project, number, ..
             } => {
@@ -1221,6 +1230,35 @@ mod tests {
             StatusChecker::parse_github_event_payload(r#"{"number":72}"#),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_reference_without_detected_forge_is_reported() {
+        let checker = StatusChecker {
+            github_client: None,
+            gitlab_client: None,
+            github_token_present: false,
+            gitlab_token_present: false,
+        };
+        let reference = TodoReference::new(
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: Some("owner/repo".into()),
+                number: 7,
+            },
+            "// TODO owner/repo#7: test",
+            "test.rs",
+            1,
+            "owner/repo#7",
+            None,
+        );
+        let result = checker
+            .check_references(&ProjectDetection::None, &[reference])
+            .await
+            .unwrap();
+        assert_eq!(result.not_found.len(), 1);
+        assert!(result.not_found[0]
+            .error
+            .contains("without a detected forge"));
     }
 
     #[test]
