@@ -132,10 +132,13 @@ the install off GitHub's unauthenticated API rate limit, which can be as low as
 
 Scanning commands (`check-*` and `search-ref`) exclude files matching
 `\.lock$|^(relint.*\.ya?ml|mermaid.*\.js)$|(^|/)CHANGELOG\.md$` by default.
-Patterns match paths relative to the scanned directory. Use
-`--exclude-file-regex` or `TODO_CURATOR_EXCLUDE_FILE_REGEX` to add another
-regex, for example when tests or docs contain TODO-shaped text. The action's
-`exclude-file-regex` input does the same.
+Patterns match paths relative to the scanned directory. Repeat
+`--exclude-file-regex` to add multiple independently matched regexes, for
+example `--exclude-file-regex 'tests/' --exclude-file-regex 'docs/'`.
+Alternatively, `TODO_CURATOR_EXCLUDE_FILE_REGEX` supplies a single regex when
+the option is not passed; command-line values take precedence. The action's
+`exclude-file-regex` input supplies one regex, and additional options can be
+passed via `args`.
 
 To disable the default exclusions, use `--exclude-file-defaults false` or set
 `TODO_CURATOR_EXCLUDE_FILE_DEFAULTS=false`. A custom regex still applies when

@@ -756,6 +756,30 @@ fn test_cli_default_and_additional_file_exclusions() {
         run(&[], &[("TODO_CURATOR_EXCLUDE_FILE_REGEX", "custom\\.rs$")]),
         names(&included[..3])
     );
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-regex",
+                r"(?i)^(?P<file>CUSTOM)\.rs$",
+                "--exclude-file-regex",
+                r"(?x) ^ nested/ (?P<file>relint) \.yml$ # comment",
+            ],
+            &[],
+        ),
+        names(&included[1..3])
+    );
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-regex",
+                "custom\\.rs$",
+                "--exclude-file-regex",
+                "nested/relint",
+            ],
+            &[("TODO_CURATOR_EXCLUDE_FILE_REGEX", "mermaid")],
+        ),
+        names(&included[1..3])
+    );
 
     let all = [
         "CHANGELOG.md",
@@ -779,6 +803,27 @@ fn test_cli_default_and_additional_file_exclusions() {
             &[]
         ),
         names(&all)
+    );
+    assert_eq!(
+        run(
+            &[
+                "--exclude-file-defaults",
+                "false",
+                "--exclude-file-regex",
+                "custom\\.rs$",
+                "--exclude-file-regex",
+                "CHANGELOG",
+            ],
+            &[],
+        ),
+        names(&[
+            "nested/package.lock",
+            "relint-config.yaml",
+            "relint.yml",
+            "mermaid-diagram.js",
+            "nested/relint.yml",
+            "nested/mermaid.js",
+        ])
     );
     assert_eq!(
         run(&[], &[("TODO_CURATOR_EXCLUDE_FILE_DEFAULTS", "false")]),
@@ -807,6 +852,15 @@ fn test_check_invalid_rejects_invalid_exclusion_regex() {
         assert!(String::from_utf8_lossy(&output.stderr)
             .contains("Invalid --exclude-file-regex value '('"));
     }
+    let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+        .arg("check-invalid")
+        .args(["--exclude-file-regex", "valid", "--exclude-file-regex", "("])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Invalid --exclude-file-regex value '('")
+    );
 }
 
 /// Test that duplicate walk entries (e.g. .gitlab-ci.yml) do not duplicate violations.
@@ -2500,6 +2554,20 @@ fn test_search_ref_default_file_exclusions() {
     let output = run_search_ref(
         &files,
         &[
+            "--exclude-file-regex",
+            "(?i)CUSTOM",
+            "--exclude-file-regex",
+            "keep",
+            "#73",
+        ],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+
+    let output = run_search_ref(
+        &files,
+        &[
             "--exclude-file-defaults",
             "false",
             "--exclude-file-regex",
@@ -2548,6 +2616,21 @@ fn test_search_ref_rejects_invalid_arguments_with_exit_2() {
     assert_eq!(bad_regex.status.code(), Some(2));
     assert_eq!(bad_regex.stdout, b"");
     assert!(String::from_utf8_lossy(&bad_regex.stderr).contains("exclude-file-regex"));
+
+    let bad_second_regex = run_search_ref(
+        &files,
+        &[
+            "--exclude-file-regex",
+            "valid",
+            "--exclude-file-regex",
+            "(",
+            "#73",
+        ],
+        Some("foo/bar/baz"),
+    );
+    assert_eq!(bad_second_regex.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_second_regex.stderr)
+        .contains("Invalid --exclude-file-regex value '('"));
 }
 
 /// Run `check-invalid --format json` outside any git repository (so project
