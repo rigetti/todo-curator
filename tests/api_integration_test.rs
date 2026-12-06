@@ -770,8 +770,7 @@ async fn test_github_pr_closing_issues() {
     let pr = checker
         .get_github_pr("rigetti/todo-curator", 72)
         .await
-        .expect("Failed to query GitHub")
-        .expect("PR #72 should exist");
+        .expect("Failed to query GitHub, or PR #72 does not exist");
 
     assert_eq!(pr.iid, 72);
     assert_eq!(pr.closing_issues, vec![1]);

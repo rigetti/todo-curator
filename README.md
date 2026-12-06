@@ -121,6 +121,14 @@ releases with [ubi](https://github.com/houseabsolute/ubi) and runs a check:
     exclude-file-regex: ""    # optional; a single regex, not a list
 ```
 
+`check-change-request-closes` must run in a pull or merge request context and
+with a token for the forge; it fails if it cannot determine the current
+request.
+On GitLab it uses `CI_MERGE_REQUEST_IID`, then
+`CI_MERGE_REQUEST_SOURCE_BRANCH_NAME`, then the branch at `HEAD`.
+`check-all` runs the same check but only warns, and continues, when the
+current request cannot be determined.
+
 The `version` to install defaults to the ref the action was called with, so
 `@v0.1.12` above installs v0.1.12 and there is only one version to pin.
 

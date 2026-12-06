@@ -356,6 +356,92 @@ fn test_empty_gitlab_token_is_not_configured_auth() {
     );
 }
 
+fn run_change_request_check(
+    command: &str,
+    name: &str,
+    envs: &[(&str, &str)],
+) -> std::process::Output {
+    let temp_dir = std::env::temp_dir().join(format!("todo_curator_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(temp_dir.join("todo.rs"), "// no references here\n").unwrap();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-curator"));
+    cmd.arg(command)
+        .arg("-p")
+        .arg(&temp_dir)
+        .current_dir(&temp_dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &temp_dir)
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let output = cmd.output().expect("Failed to execute todo-curator");
+    let _ = fs::remove_dir_all(&temp_dir);
+    output
+}
+
+const GITHUB_NON_PR_ENV: &[(&str, &str)] = &[
+    ("GITHUB_REPOSITORY", "owner/repo"),
+    ("GITHUB_TOKEN", "invalid_token"),
+    ("GITHUB_REF", "refs/heads/main"),
+];
+
+/// A GitHub run that is not for a pull request must not report success.
+#[test]
+fn test_change_request_check_fails_when_github_pr_is_unknown() {
+    let output = run_change_request_check(
+        "check-change-request-closes",
+        "github_no_pr",
+        GITHUB_NON_PR_ENV,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "Unresolved pull request should fail. Got stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("current pull request") && stderr.contains("GITHUB_REF"),
+        "Error should explain how the pull request is determined. Got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("401"),
+        "The failure should not be an authentication error. Got:\n{stderr}"
+    );
+}
+
+/// The old command names remain aliases of the canonical one.
+#[test]
+fn test_change_request_check_aliases_behave_like_the_canonical_name() {
+    for alias in ["check-mr-todos", "check-pr-todos"] {
+        let output = run_change_request_check(alias, "alias_no_pr", GITHUB_NON_PR_ENV);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{alias}: {stderr}");
+        assert!(stderr.contains("current pull request"), "{alias}: {stderr}");
+    }
+}
+
+/// `check-all` keeps its change request step best-effort: outside a pull request it still succeeds.
+#[test]
+fn test_check_all_succeeds_when_github_pr_is_unknown() {
+    let output = run_change_request_check("check-all", "check_all_no_pr", GITHUB_NON_PR_ENV);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        output.status.success(),
+        "check-all should not fail only because no pull request is current.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("current pull request"),
+        "check-all should warn that the change request check was skipped. Got:\n{stderr}"
+    );
+}
+
 /// Test that FIXME markers are reported as improper TODO-like violations.
 #[test_log::test]
 fn test_extractor_reports_fixme_as_invalid_todo_like() {

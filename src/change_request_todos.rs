@@ -1,5 +1,5 @@
 use crate::{write_location, OutputFormat};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -46,9 +46,7 @@ pub(crate) async fn find_mr_todos(
 ) -> Result<Vec<MergeRequestItem>> {
     match project_detection {
         ProjectDetection::GitLab(project) => {
-            let Some(mr) = checker.get_current_mr(project).await? else {
-                return Ok(Vec::new());
-            };
+            let mr = checker.get_current_mr(project).await?;
             let current = CurrentMr::GitLab {
                 project: project.clone(),
                 iid: mr.iid,
@@ -60,12 +58,12 @@ pub(crate) async fn find_mr_todos(
             ))
         }
         ProjectDetection::GitHub(repo) => {
-            let Some(number) = StatusChecker::current_github_pr_number() else {
-                return Ok(Vec::new());
-            };
-            let Some(pr) = checker.get_github_pr(repo, number).await? else {
-                return Ok(Vec::new());
-            };
+            let number = StatusChecker::current_github_pr_number().context(
+                "cannot determine the current pull request: \
+                 GITHUB_REF is not `refs/pull/<number>/...`, \
+                 and GITHUB_EVENT_PATH is unset or has no readable `pull_request.number`",
+            )?;
+            let pr = checker.get_github_pr(repo, number).await?;
             let current = CurrentMr::GitHub {
                 repo: repo.clone(),
                 number: pr.iid,

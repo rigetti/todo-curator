@@ -81,6 +81,13 @@ const GITHUB_CLOSING_ISSUES_QUERY: &str =
     } \
 }";
 
+/// How to find the GitLab merge request under check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum GitLabMrSelector {
+    Iid(u32),
+    SourceBranch(String),
+}
+
 /// The merge request or pull request under check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CurrentMrInfo {
@@ -859,6 +866,21 @@ impl StatusChecker {
         Ok((state.to_string(), title.to_string()))
     }
 
+    fn gitlab_mr_selector(
+        lookup: impl Fn(&str) -> Option<String>,
+        head_branch: impl FnOnce() -> Option<String>,
+    ) -> Option<GitLabMrSelector> {
+        if let Some(iid) = lookup("CI_MERGE_REQUEST_IID").and_then(|value| value.parse().ok()) {
+            return Some(GitLabMrSelector::Iid(iid));
+        }
+        if let Some(branch) = lookup("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME") {
+            if !branch.is_empty() {
+                return Some(GitLabMrSelector::SourceBranch(branch));
+            }
+        }
+        head_branch().map(GitLabMrSelector::SourceBranch)
+    }
+
     /// Name of the branch that `HEAD` refers to.
     ///
     /// Synchronous so that the non-`Send` `gix::Repository` is never held across an `.await`.
@@ -903,37 +925,54 @@ impl StatusChecker {
         Some(branch)
     }
 
-    /// Gets the current MR (or PR) and an any issues marked for closure when it is merged.
+    /// Gets the current MR and any issues marked for closure when it is merged.
     ///
-    /// `Ok(None)` means that the current workspace head is not a branch with an open MR.
-    pub async fn get_current_mr(&self, project: &str) -> Result<Option<CurrentMrInfo>> {
-        let Some(client) = self.gitlab_client.as_ref() else {
-            return Ok(None);
+    /// The MR comes from `CI_MERGE_REQUEST_IID`, else from the open MR whose source branch is
+    /// `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME` or, outside GitLab CI, the branch at `HEAD`.
+    /// Fails if the MR cannot be determined or the lookup fails.
+    pub async fn get_current_mr(&self, project: &str) -> Result<CurrentMrInfo> {
+        let client = self
+            .gitlab_client
+            .as_ref()
+            .context("cannot determine the current merge request: no GitLab token is configured")?;
+
+        let selector = Self::gitlab_mr_selector(Self::env_var, Self::current_branch_name).context(
+            "cannot determine the current merge request: \
+                 CI_MERGE_REQUEST_IID and CI_MERGE_REQUEST_SOURCE_BRANCH_NAME are unset \
+                 and HEAD is not on a branch",
+        )?;
+
+        let mr: GitLabMergeRequest = match selector {
+            GitLabMrSelector::Iid(iid) => {
+                let mr_project = Self::env_var("CI_MERGE_REQUEST_PROJECT_PATH");
+                let endpoint = merge_requests::MergeRequest::builder()
+                    .project(mr_project.as_deref().unwrap_or(project))
+                    .merge_request(u64::from(iid))
+                    .build()
+                    .context("Failed to build GitLab MR query")?;
+                endpoint
+                    .query_async(client)
+                    .await
+                    .with_context(|| format!("failed to query GitLab merge request !{iid}"))?
+            }
+            GitLabMrSelector::SourceBranch(branch) => {
+                let endpoint = merge_requests::MergeRequests::builder()
+                    .project(project)
+                    .source_branch(&branch)
+                    .state(merge_requests::MergeRequestState::Opened)
+                    .build()
+                    .context("Failed to build GitLab MR query")?;
+                let mrs: Vec<GitLabMergeRequest> =
+                    endpoint.query_async(client).await.with_context(|| {
+                        format!("failed to query GitLab merge requests for branch `{branch}`")
+                    })?;
+                mrs.into_iter().next().with_context(|| {
+                    format!("cannot determine the current merge request: no open merge request has source branch `{branch}`")
+                })?
+            }
         };
 
-        let Some(branch) = Self::current_branch_name() else {
-            return Ok(None);
-        };
-
-        // Find MR for this branch
-        let endpoint = merge_requests::MergeRequests::builder()
-            .project(project)
-            .source_branch(&branch)
-            .state(merge_requests::MergeRequestState::Opened)
-            .build()
-            .context("Failed to build GitLab MR query")?;
-
-        let mrs: Vec<GitLabMergeRequest> = match endpoint.query_async(client).await {
-            Ok(mrs) => mrs,
-            Err(_) => return Ok(None),
-        };
-
-        if mrs.is_empty() {
-            return Ok(None);
-        }
-
-        // Get the first MR and extract issue numbers from description
-        let mr = &mrs[0];
+        let mr = &mr;
         let description = mr.description.as_deref().unwrap_or("");
 
         // Parse "Closes #123" or "Fixes #456" patterns
@@ -945,10 +984,10 @@ impl StatusChecker {
             .filter_map(|m| m.as_str().parse::<u32>().ok())
             .collect();
 
-        Ok(Some(CurrentMrInfo {
+        Ok(CurrentMrInfo {
             iid: mr.iid,
             closing_issues: issues,
-        }))
+        })
     }
 
     /// Number of the pull request that triggered the current GitHub Actions run, if any.
@@ -984,10 +1023,11 @@ impl StatusChecker {
     }
 
     /// Issues in `repo` that pull request `number` will close, per GitHub's `closingIssuesReferences`.
-    pub async fn get_github_pr(&self, repo: &str, number: u32) -> Result<Option<CurrentMrInfo>> {
-        let Some(client) = self.github_client.as_ref() else {
-            return Ok(None);
-        };
+    pub async fn get_github_pr(&self, repo: &str, number: u32) -> Result<CurrentMrInfo> {
+        let client = self
+            .github_client
+            .as_ref()
+            .context("cannot determine the current pull request: no GitHub token is configured")?;
         let (owner, name) = repo
             .split_once('/')
             .with_context(|| format!("invalid GitHub repository `{repo}`"))?;
@@ -1001,7 +1041,12 @@ impl StatusChecker {
             .await
             .context("GitHub GraphQL request failed")?;
 
-        Ok(Self::parse_github_closing_issues(&response, repo, number))
+        if let Some(errors) = response.get("errors") {
+            anyhow::bail!("GitHub GraphQL query for pull request {repo}#{number} failed: {errors}");
+        }
+        Self::parse_github_closing_issues(&response, repo, number).with_context(|| {
+            format!("pull request {repo}#{number} not found, or the response was malformed")
+        })
     }
 
     fn parse_github_closing_issues(
@@ -1209,6 +1254,89 @@ mod tests {
     fn env_token_absent_without_any_token_var() {
         assert_eq!(token(&[]), None);
         assert_eq!(token(&[("GITLAB_TOKEN_TYPE", "job")]), None);
+    }
+
+    fn selector(vars: &[(&str, &str)], head_branch: Option<&str>) -> Option<GitLabMrSelector> {
+        StatusChecker::gitlab_mr_selector(
+            |name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| (*value).to_string())
+            },
+            || head_branch.map(str::to_string),
+        )
+    }
+
+    #[test]
+    fn gitlab_ci_merge_request_iid_takes_priority() {
+        assert_eq!(
+            selector(
+                &[
+                    ("CI_MERGE_REQUEST_IID", "42"),
+                    ("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "feature"),
+                ],
+                Some("local"),
+            ),
+            Some(GitLabMrSelector::Iid(42))
+        );
+    }
+
+    #[test]
+    fn gitlab_ci_source_branch_takes_priority_over_head() {
+        assert_eq!(
+            selector(
+                &[("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "feature")],
+                Some("local"),
+            ),
+            Some(GitLabMrSelector::SourceBranch("feature".to_string()))
+        );
+    }
+
+    #[test]
+    fn gitlab_selector_falls_back_to_head_branch() {
+        assert_eq!(
+            selector(&[], Some("local")),
+            Some(GitLabMrSelector::SourceBranch("local".to_string()))
+        );
+    }
+
+    #[test]
+    fn gitlab_selector_ignores_unusable_iid() {
+        assert_eq!(
+            selector(&[("CI_MERGE_REQUEST_IID", "not-a-number")], Some("local")),
+            Some(GitLabMrSelector::SourceBranch("local".to_string()))
+        );
+    }
+
+    #[test]
+    fn gitlab_selector_falls_through_unusable_iids_to_source_branch() {
+        for iid in ["not-a-number", "-1", "4294967296", ""] {
+            assert_eq!(
+                selector(
+                    &[
+                        ("CI_MERGE_REQUEST_IID", iid),
+                        ("CI_MERGE_REQUEST_SOURCE_BRANCH_NAME", "feature"),
+                    ],
+                    Some("local"),
+                ),
+                Some(GitLabMrSelector::SourceBranch("feature".to_string())),
+                "iid {iid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gitlab_selector_does_not_read_head_when_ci_variables_suffice() {
+        let selector = StatusChecker::gitlab_mr_selector(
+            |name| (name == "CI_MERGE_REQUEST_IID").then(|| "7".to_string()),
+            || panic!("HEAD must not be consulted"),
+        );
+        assert_eq!(selector, Some(GitLabMrSelector::Iid(7)));
+    }
+
+    #[test]
+    fn gitlab_selector_is_none_without_any_source() {
+        assert_eq!(selector(&[], None), None);
     }
 
     #[test]

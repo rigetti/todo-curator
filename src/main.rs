@@ -404,11 +404,16 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
         .lint_violations
         .extend(invalid_result.lint_violations);
 
-    // Also run MR check (best-effort: skip if not in MR context)
     let mr_issues: Vec<MergeRequestItem> =
-        find_mr_todos(&extraction.references, project_detection, &checker)
-            .await
-            .unwrap_or_default();
+        match find_mr_todos(&extraction.references, project_detection, &checker).await {
+            Ok(items) => items,
+            Err(error) => {
+                tracing::warn!(
+                    "skipping the check for TODOs closed by the current change request: {error:#}"
+                );
+                Vec::new()
+            }
+        };
 
     if closed_result.has_errors() || !mr_issues.is_empty() {
         closed_result.status = "failure".to_string();
