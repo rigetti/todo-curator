@@ -395,7 +395,7 @@ fn gitlab_issue_short_form(project: &str, number: u32) -> String {
     }
 }
 
-fn ambiguous_issue_or_pr_pattern() -> Pattern {
+fn forge_relative_reference_pattern() -> Pattern {
     (
         Regex::new(r"^#(\d+)$").unwrap(),
         Box::new(|captures: &regex::Captures<'_>| {
@@ -807,7 +807,7 @@ impl TodoExtractor {
         .unwrap();
 
         let mut patterns: Vec<Pattern> = vec![
-            ambiguous_issue_or_pr_pattern(),
+            forge_relative_reference_pattern(),
             gitlab_group_work_item_url_pattern(),
             gitlab_issue_url_pattern(),
             github_issue_url_pattern(),

@@ -1373,7 +1373,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ambiguous_reference_without_detected_forge_is_reported() {
+    async fn forge_relative_reference_without_detected_forge_is_reported() {
         let checker = StatusChecker {
             github_client: None,
             gitlab_client: None,

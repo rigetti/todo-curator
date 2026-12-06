@@ -409,7 +409,7 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
         .lint_violations
         .extend(invalid_result.lint_violations);
 
-    let mr_issues: Vec<ChangeRequestItem> = match find_change_request_todos(
+    let change_request_items: Vec<ChangeRequestItem> = match find_change_request_todos(
         &extraction.references,
         project_detection,
         &checker,
@@ -425,21 +425,21 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
         }
     };
 
-    if closed_result.has_errors() || !mr_issues.is_empty() {
+    if closed_result.has_errors() || !change_request_items.is_empty() {
         closed_result.status = "failure".to_string();
     }
 
     if let Some(ref p) = args.output {
         let mut file = File::create(p)?;
         print_output(&mut file, &closed_result, args.format)?;
-        print_change_request_text_output(&mut file, &mr_issues, args.format)?;
+        print_change_request_text_output(&mut file, &change_request_items, args.format)?;
     } else {
         let mut stdout = io::stdout();
         print_output(&mut stdout, &closed_result, args.format)?;
-        print_change_request_text_output(&mut stdout, &mr_issues, args.format)?;
+        print_change_request_text_output(&mut stdout, &change_request_items, args.format)?;
     }
 
-    if closed_result.has_errors() || !mr_issues.is_empty() {
+    if closed_result.has_errors() || !change_request_items.is_empty() {
         process::exit(1);
     }
     Ok(())

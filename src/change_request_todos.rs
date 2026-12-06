@@ -215,24 +215,24 @@ fn match_change_request_todos(
 
 pub(crate) fn print_change_request_text_output<W: Write + ?Sized>(
     writer: &mut W,
-    mr_issues: &[ChangeRequestItem],
+    change_request_items: &[ChangeRequestItem],
     format: OutputFormat,
 ) -> Result<()> {
     match format {
         OutputFormat::Json => {
-            let mr_output = ChangeRequestTodosOutput {
-                items: mr_issues.to_vec(),
-                status: if mr_issues.is_empty() {
+            let change_request_output = ChangeRequestTodosOutput {
+                items: change_request_items.to_vec(),
+                status: if change_request_items.is_empty() {
                     "success".to_string()
                 } else {
                     "failure".to_string()
                 },
             };
-            let json = serde_json::to_string_pretty(&mr_output)?;
+            let json = serde_json::to_string_pretty(&change_request_output)?;
             writeln!(writer, "{json}")?;
         }
         OutputFormat::Text => {
-            if mr_issues.is_empty() {
+            if change_request_items.is_empty() {
                 writeln!(
                     writer,
                     "{}",
@@ -246,7 +246,7 @@ pub(crate) fn print_change_request_text_output<W: Write + ?Sized>(
                         .yellow()
                         .bold()
                 )?;
-                for item in mr_issues {
+                for item in change_request_items {
                     match item {
                         ChangeRequestItem::ClosingIssue {
                             issue_number,
@@ -282,7 +282,8 @@ pub(crate) async fn check_change_request_todos(
     project_detection: &ProjectDetection,
     checker: &StatusChecker,
 ) -> Result<()> {
-    let mr_issues = find_change_request_todos(references, project_detection, checker).await?;
+    let change_request_items =
+        find_change_request_todos(references, project_detection, checker).await?;
 
     let mut output: Box<dyn Write> = if let Some(path) = output_path {
         Box::new(File::create(path)?)
@@ -290,9 +291,9 @@ pub(crate) async fn check_change_request_todos(
         Box::new(io::stdout())
     };
 
-    print_change_request_text_output(&mut *output, &mr_issues, format)?;
+    print_change_request_text_output(&mut *output, &change_request_items, format)?;
 
-    if !mr_issues.is_empty() {
+    if !change_request_items.is_empty() {
         process::exit(1);
     }
 
@@ -304,7 +305,7 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    fn local_mr_ref(number: u32) -> TodoReference {
+    fn local_gitlab_mr_ref(number: u32) -> TodoReference {
         TodoReference::new(
             TodoReferenceKind::GitLabMr {
                 project: None,
@@ -319,8 +320,8 @@ mod tests {
     }
 
     #[test]
-    fn todo_referencing_the_current_mr_is_reported() {
-        let references: HashSet<_> = [local_mr_ref(685), local_mr_ref(686)].into();
+    fn todo_referencing_the_current_gitlab_mr_is_reported() {
+        let references: HashSet<_> = [local_gitlab_mr_ref(685), local_gitlab_mr_ref(686)].into();
 
         let current = CurrentChangeRequest::GitLab {
             project: "group/proj".to_string(),
@@ -437,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_issue_scope_matches_only_the_current_project() {
+    fn forge_relative_scope_matches_only_the_current_project() {
         let same = TodoReferenceKind::ForgeRelativeReference {
             project: Some("group/project".into()),
             number: 5,

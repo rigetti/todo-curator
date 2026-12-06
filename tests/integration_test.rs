@@ -2209,7 +2209,7 @@ fn test_search_ref_treats_github_issue_and_pull_urls_as_the_same_item() {
 }
 
 #[test_log::test]
-fn test_search_ref_resolves_ambiguous_forms_by_forge() {
+fn test_search_ref_resolves_forge_relative_forms_by_forge() {
     let dir = std::env::temp_dir().join(format!(
         "todo_curator_search_ambiguous_{}",
         std::process::id()
