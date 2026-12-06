@@ -46,7 +46,7 @@ pub struct ExtractionResult {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum TodoReferenceKind {
     /// `#N` or `owner/repo#N`, resolved against the detected forge.
-    AmbiguousIssueOrPr {
+    ForgeRelativeReference {
         project: Option<String>,
         number: u32,
     },
@@ -95,7 +95,7 @@ impl TodoReferenceKind {
             _ => None,
         };
         Some(match self {
-            Self::AmbiguousIssueOrPr { project, number } => match project_detection {
+            Self::ForgeRelativeReference { project, number } => match project_detection {
                 ProjectDetection::GitHub(repo) => Self::GitHubIssueOrPr {
                     repo: Some(project.as_deref().unwrap_or(repo).to_ascii_lowercase()),
                     number: *number,
@@ -189,7 +189,7 @@ impl TodoReference {
             _ => {}
         }
         let (scope, sigil, number) = match &self.kind {
-            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => {
+            TodoReferenceKind::ForgeRelativeReference { project, number } => {
                 (project.as_deref(), '#', number)
             }
             TodoReferenceKind::GitLabIssue {
@@ -242,17 +242,19 @@ impl TodoReference {
             _ => None,
         };
         Some(match &self.kind {
-            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => match project_detection {
-                ProjectDetection::GitHub(repo) => {
-                    let repo = project.as_deref().unwrap_or(repo);
-                    format!("https://github.com/{repo}/issues/{number}")
+            TodoReferenceKind::ForgeRelativeReference { project, number } => {
+                match project_detection {
+                    ProjectDetection::GitHub(repo) => {
+                        let repo = project.as_deref().unwrap_or(repo);
+                        format!("https://github.com/{repo}/issues/{number}")
+                    }
+                    ProjectDetection::GitLab(current) => {
+                        let project = project.as_deref().unwrap_or(current);
+                        format!("https://gitlab.com/{project}/-/work_items/{number}")
+                    }
+                    ProjectDetection::None => return None,
                 }
-                ProjectDetection::GitLab(current) => {
-                    let project = project.as_deref().unwrap_or(current);
-                    format!("https://gitlab.com/{project}/-/work_items/{number}")
-                }
-                ProjectDetection::None => return None,
-            },
+            }
             TodoReferenceKind::GitLabIssue { project, number } => {
                 let project = project.as_deref().or_else(local_project)?;
                 format!("https://gitlab.com/{project}/-/work_items/{number}")
@@ -393,13 +395,13 @@ fn gitlab_issue_short_form(project: &str, number: u32) -> String {
     }
 }
 
-fn ambiguous_issue_or_pr_pattern() -> Pattern {
+fn forge_relative_reference_pattern() -> Pattern {
     (
         Regex::new(r"^#(\d+)$").unwrap(),
         Box::new(|captures: &regex::Captures<'_>| {
             let number = captures.get(1)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
-                kind: TodoReferenceKind::AmbiguousIssueOrPr {
+                kind: TodoReferenceKind::ForgeRelativeReference {
                     project: None,
                     number,
                 },
@@ -517,7 +519,7 @@ fn project_issue_rendered_pattern() -> Pattern {
                 // but GitLab projects can have an arbitrary number of subgroups,
                 // so a path that is exactly two segments is ambiguous.
                 kind: if project.split('/').count() == 2 {
-                    TodoReferenceKind::AmbiguousIssueOrPr {
+                    TodoReferenceKind::ForgeRelativeReference {
                         project: Some(project),
                         number,
                     }
@@ -805,7 +807,7 @@ impl TodoExtractor {
         .unwrap();
 
         let mut patterns: Vec<Pattern> = vec![
-            ambiguous_issue_or_pr_pattern(),
+            forge_relative_reference_pattern(),
             gitlab_group_work_item_url_pattern(),
             gitlab_issue_url_pattern(),
             github_issue_url_pattern(),
@@ -1077,7 +1079,7 @@ mod tests {
 
     #[test]
     fn resolves_bare_reference_in_either_forge() {
-        let kind = TodoReferenceKind::AmbiguousIssueOrPr {
+        let kind = TodoReferenceKind::ForgeRelativeReference {
             project: None,
             number: 71,
         };
@@ -1106,7 +1108,7 @@ mod tests {
         let extractor = TodoExtractor::new();
         let github = ProjectDetection::GitHub("other/repo".to_string());
         let gitlab = ProjectDetection::GitLab("other/repo".to_string());
-        let qualified = TodoReferenceKind::AmbiguousIssueOrPr {
+        let qualified = TodoReferenceKind::ForgeRelativeReference {
             project: Some("Owner/Repo".to_string()),
             number: 7,
         };

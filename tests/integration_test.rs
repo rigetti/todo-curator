@@ -356,6 +356,100 @@ fn test_empty_gitlab_token_is_not_configured_auth() {
     );
 }
 
+fn run_change_request_check(
+    command: &str,
+    name: &str,
+    envs: &[(&str, &str)],
+) -> std::process::Output {
+    let temp_dir = std::env::temp_dir().join(format!("todo_curator_{name}_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(temp_dir.join("todo.rs"), "// no references here\n").unwrap();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_todo-curator"));
+    cmd.arg(command)
+        .arg("-p")
+        .arg(&temp_dir)
+        .current_dir(&temp_dir)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", &temp_dir)
+        .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    for (key, value) in envs {
+        cmd.env(key, value);
+    }
+    let output = cmd.output().expect("Failed to execute todo-curator");
+    let _ = fs::remove_dir_all(&temp_dir);
+    output
+}
+
+const GITHUB_NON_PR_ENV: &[(&str, &str)] = &[
+    ("GITHUB_REPOSITORY", "owner/repo"),
+    ("GITHUB_TOKEN", "invalid_token"),
+    ("GITHUB_REF", "refs/heads/main"),
+];
+
+/// A GitHub run that is not for a pull request must not report success.
+#[test]
+fn test_change_request_check_fails_when_github_pr_is_unknown() {
+    let output = run_change_request_check(
+        "check-change-request-closes",
+        "github_no_pr",
+        GITHUB_NON_PR_ENV,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "Unresolved pull request should fail. Got stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("current pull request") && stderr.contains("GITHUB_REF"),
+        "Error should explain how the pull request is determined. Got:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("HEAD is not on a branch"),
+        "Error should say that the branch fallback was tried. Got:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("401"),
+        "The failure should not be an authentication error. Got:\n{stderr}"
+    );
+}
+
+/// The old command names remain aliases of the canonical one.
+#[test]
+fn test_change_request_check_aliases_behave_like_the_canonical_name() {
+    for alias in [
+        "check-mr-todos",
+        "check-pr-todos",
+        "check-closed-by-current",
+    ] {
+        let output = run_change_request_check(alias, "alias_no_pr", GITHUB_NON_PR_ENV);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{alias}: {stderr}");
+        assert!(stderr.contains("current pull request"), "{alias}: {stderr}");
+    }
+}
+
+/// `check-all` keeps its change request step best-effort: outside a pull request it still succeeds.
+#[test]
+fn test_check_all_succeeds_when_github_pr_is_unknown() {
+    let output = run_change_request_check("check-all", "check_all_no_pr", GITHUB_NON_PR_ENV);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        output.status.success(),
+        "check-all should not fail only because no pull request is current.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("current pull request"),
+        "check-all should warn that the change request check was skipped. Got:\n{stderr}"
+    );
+}
+
 /// Test that FIXME markers are reported as improper TODO-like violations.
 #[test_log::test]
 fn test_extractor_reports_fixme_as_invalid_todo_like() {
@@ -818,7 +912,7 @@ fn test_extractor_multiple_todos_on_one_line() {
             refs.iter().any(|r| matches!(
                 r,
                 TodoReference {
-                    kind: TodoReferenceKind::AmbiguousIssueOrPr { project: None, number: n },
+                    kind: TodoReferenceKind::ForgeRelativeReference { project: None, number: n },
                     ..
                 } if *n == number
             )),
@@ -897,7 +991,7 @@ fn test_parenthesized_todo_extraction() {
     let expected = [
         (
             "TODO(#100)",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 100,
             },
@@ -922,7 +1016,7 @@ fn test_parenthesized_todo_extraction() {
         ),
         (
             "TODO (#800)",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 800,
             },
@@ -939,21 +1033,21 @@ fn test_parenthesized_todo_extraction() {
         ("TODO (&840)", gitlab_epic(None, 840)),
         (
             "#7 from comma-delimited TODO list",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 7,
             },
         ),
         (
             "#8 from comma-delimited TODO list",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 8,
             },
         ),
         (
             "#9 from comma-delimited TODO list",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 9,
             },
@@ -1074,7 +1168,7 @@ fn test_cross_project_shorthand_disambiguation() {
         refs.iter().any(|r| matches!(
             r,
             TodoReference {
-                kind: TodoReferenceKind::AmbiguousIssueOrPr {
+                kind: TodoReferenceKind::ForgeRelativeReference {
                     project: Some(p),
                     number: 7,
                     ..
@@ -1170,7 +1264,7 @@ fn test_usage_spec_flag_prints_spec() {
         "check-closed",
         "check-invalid",
         "check-all",
-        "check-mr-todos",
+        "check-closed-by-current",
         "validate-auth",
     ] {
         assert!(
@@ -1298,7 +1392,7 @@ fn test_bare_shorthand_accepts_dotted_project() {
     );
     assert_eq!(
         find_ref(&extraction, "rigetti/my.repo#180").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: Some("rigetti/my.repo".to_string()),
             number: 180,
         }
@@ -1528,7 +1622,7 @@ fn test_work_item_parsing_does_not_regress_issues_and_epics() {
     );
     assert_eq!(
         find_ref(&extraction, "group/proj#4").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: Some("group/proj".to_string()),
             number: 4
         }
@@ -1577,7 +1671,7 @@ fn test_work_item_with_other_refs_on_one_line() {
     );
     assert!(matches!(
         find_ref(&extraction, "group/proj#4").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: Some(_),
             number: 4
         }
@@ -1588,7 +1682,7 @@ fn test_work_item_with_other_refs_on_one_line() {
     ));
     assert!(matches!(
         find_ref(&extraction, "#7").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: None,
             number: 7
         }
@@ -2123,7 +2217,7 @@ fn test_search_ref_treats_github_issue_and_pull_urls_as_the_same_item() {
 }
 
 #[test_log::test]
-fn test_search_ref_resolves_ambiguous_forms_by_forge() {
+fn test_search_ref_resolves_forge_relative_forms_by_forge() {
     let dir = std::env::temp_dir().join(format!(
         "todo_curator_search_ambiguous_{}",
         std::process::id()

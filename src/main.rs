@@ -1,14 +1,19 @@
+mod change_request_todos;
+
 use anyhow::Result;
+use change_request_todos::{
+    check_change_request_todos, find_change_request_todos, print_change_request_text_output,
+    ChangeRequestItem,
+};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
 use todo_curator::search::{search_refs, Context};
-use todo_curator::todo::{TodoExtractor, TodoReference, TodoReferenceKind};
+use todo_curator::todo::{TodoExtractor, TodoReference};
 use todo_curator::{
     check_closed_from_extraction, check_closed_references, check_invalid,
     check_invalid_from_extraction, checker::ProjectDetection, checker::StatusChecker,
@@ -81,20 +86,24 @@ enum Commands {
         args: Args,
     },
 
-    #[command(about = "Run all checks (check-closed + check-invalid)")]
+    #[command(about = "Run all checks")]
     CheckAll {
         #[command(flatten)]
         args: Args,
     },
 
-    #[command(about = "Check for TODO comments that should be removed when current MR closes")]
-    CheckMrTodos {
+    #[command(
+        name = "check-closed-by-current",
+        visible_aliases = ["check-mr-todos", "check-pr-todos", "check-change-request-closes", "check-closed-by-mr", "check-closed-by-pr"],
+        about = "Check for TODO comments that should be removed when current MR closes"
+    )]
+    CheckClosedByCurrent {
         #[command(flatten)]
         args: Args,
     },
 
     #[command(
-        alias = "simplify-url",
+        visible_alias = "simplify-url",
         about = "Print the simplified form of each URL, as suggested by check-invalid",
         long_about = "Print the simplified form of each URL, as suggested by check-invalid.\n\n\
             URLs with no simplification are printed unchanged.\n\
@@ -115,7 +124,7 @@ enum Commands {
     },
 
     #[command(
-        alias = "expand-ref",
+        visible_alias = "expand-ref",
         about = "Print the full URL of each reference, the inverse of simplify-urls",
         long_about = "Print the full URL of each reference, the inverse of simplify-urls.\n\n\
             `#N` and `owner/repo#N` use the detected GitHub or GitLab forge; local `!N` and `&N` require a GitLab project.\n\
@@ -197,7 +206,7 @@ enum CheckKind {
     Closed,
     Invalid,
     All,
-    MrTodos,
+    ChangeRequestTodos,
 }
 
 fn default_log_level(ci: Option<std::ffi::OsString>) -> LevelFilter {
@@ -267,7 +276,7 @@ async fn main() -> Result<()> {
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
         Commands::CheckInvalid { args } => (CheckKind::Invalid, args),
         Commands::CheckAll { args } => (CheckKind::All, args),
-        Commands::CheckMrTodos { args } => (CheckKind::MrTodos, args),
+        Commands::CheckClosedByCurrent { args } => (CheckKind::ChangeRequestTodos, args),
     };
 
     let project_detection = StatusChecker::detect_project(&args.path);
@@ -287,7 +296,9 @@ async fn main() -> Result<()> {
         CheckKind::Closed => run_check_closed(args, &project_detection).await,
         CheckKind::Invalid => run_check_invalid(args, &project_detection),
         CheckKind::All => run_check_all(args, &project_detection).await,
-        CheckKind::MrTodos => run_check_mr_todos(args, &project_detection).await,
+        CheckKind::ChangeRequestTodos => {
+            run_check_change_request_todos(args, &project_detection).await
+        }
     }
 }
 
@@ -398,37 +409,50 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
         .lint_violations
         .extend(invalid_result.lint_violations);
 
-    // Also run MR check (best-effort: skip if not in MR context)
-    let mr_issues: Vec<MergeRequestItem> =
-        find_mr_todos(&extraction.references, project_detection, &checker)
-            .await
-            .unwrap_or_default();
+    let change_request_items: Vec<ChangeRequestItem> = match find_change_request_todos(
+        &extraction.references,
+        project_detection,
+        &checker,
+    )
+    .await
+    {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!(
+                "skipping the check for TODOs closed by the current change request: {error:#}"
+            );
+            Vec::new()
+        }
+    };
 
-    if closed_result.has_errors() || !mr_issues.is_empty() {
+    if closed_result.has_errors() || !change_request_items.is_empty() {
         closed_result.status = "failure".to_string();
     }
 
     if let Some(ref p) = args.output {
         let mut file = File::create(p)?;
         print_output(&mut file, &closed_result, args.format)?;
-        print_mr_text_output(&mut file, &mr_issues, args.format)?;
+        print_change_request_text_output(&mut file, &change_request_items, args.format)?;
     } else {
         let mut stdout = io::stdout();
         print_output(&mut stdout, &closed_result, args.format)?;
-        print_mr_text_output(&mut stdout, &mr_issues, args.format)?;
+        print_change_request_text_output(&mut stdout, &change_request_items, args.format)?;
     }
 
-    if closed_result.has_errors() || !mr_issues.is_empty() {
+    if closed_result.has_errors() || !change_request_items.is_empty() {
         process::exit(1);
     }
     Ok(())
 }
 
-async fn run_check_mr_todos(args: Args, project_detection: &ProjectDetection) -> Result<()> {
+async fn run_check_change_request_todos(
+    args: Args,
+    project_detection: &ProjectDetection,
+) -> Result<()> {
     let checker = authenticated_checker().await?;
     let exclude_file_regex = args.exclude_file_regex.as_deref().unwrap_or("");
     let extraction = extract_todos(&args.path, exclude_file_regex)?;
-    check_mr_todos(
+    check_change_request_todos(
         &extraction.references,
         args.format,
         args.output,
@@ -475,35 +499,6 @@ fn print_output<W: Write>(
     Ok(())
 }
 
-/// JSON output format for MR TODO check results
-#[derive(Debug, Serialize, Deserialize)]
-struct MrTodosOutput {
-    items: Vec<MergeRequestItem>,
-    status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum MergeRequestItem {
-    ClosingIssue {
-        issue_number: u32,
-        references: Vec<TodoReference>,
-    },
-    SelfReference {
-        references: Vec<TodoReference>,
-    },
-}
-
-impl MergeRequestItem {
-    fn references(&self) -> &[TodoReference] {
-        match self {
-            Self::ClosingIssue { references, .. } | Self::SelfReference { references } => {
-                references
-            }
-        }
-    }
-}
-
 fn write_location<W: Write + ?Sized>(writer: &mut W, reference: &TodoReference) -> Result<()> {
     writeln!(
         writer,
@@ -514,7 +509,7 @@ fn write_location<W: Write + ?Sized>(writer: &mut W, reference: &TodoReference) 
     Ok(())
 }
 
-fn write_source_line<W: Write>(writer: &mut W, reference: &TodoReference) -> Result<()> {
+fn write_source_line<W: Write + ?Sized>(writer: &mut W, reference: &TodoReference) -> Result<()> {
     let source = reference.source_line();
     if !source.is_empty() {
         writeln!(writer, "  {}", source.dimmed())?;
@@ -612,273 +607,11 @@ fn print_text_output<W: Write>(writer: &mut W, output: &CheckOutput) -> Result<(
     Ok(())
 }
 
-async fn find_mr_todos(
-    references: &std::collections::HashSet<TodoReference>,
-    project_detection: &ProjectDetection,
-    checker: &StatusChecker,
-) -> Result<Vec<MergeRequestItem>> {
-    match project_detection {
-        ProjectDetection::GitLab(project) => {
-            let Some(mr) = checker.get_current_mr(project).await? else {
-                return Ok(Vec::new());
-            };
-            let current = CurrentMr::GitLab {
-                project: project.clone(),
-                iid: mr.iid,
-            };
-            Ok(match_mr_todos(
-                references,
-                &mr.closing_issues,
-                Some(&current),
-            ))
-        }
-        ProjectDetection::GitHub(repo) => {
-            let Some(number) = StatusChecker::current_github_pr_number() else {
-                return Ok(Vec::new());
-            };
-            let Some(pr) = checker.get_github_pr(repo, number).await? else {
-                return Ok(Vec::new());
-            };
-            let current = CurrentMr::GitHub {
-                repo: repo.clone(),
-                number: pr.iid,
-            };
-            Ok(match_mr_todos(
-                references,
-                &pr.closing_issues,
-                Some(&current),
-            ))
-        }
-        ProjectDetection::None => {
-            anyhow::bail!(
-                "Could not detect project. Set CI_PROJECT_PATH or GITLAB_PROJECT environment variable."
-            )
-        }
-    }
-}
-
-enum CurrentMr {
-    GitLab { project: String, iid: u32 },
-    GitHub { repo: String, number: u32 },
-}
-
-impl CurrentMr {
-    fn is_referenced_by(&self, kind: &TodoReferenceKind) -> bool {
-        match (self, kind) {
-            (
-                Self::GitLab { project, iid },
-                TodoReferenceKind::GitLabMr {
-                    project: ref_project,
-                    number,
-                },
-            ) => number == iid && ref_project.as_ref().is_none_or(|p| p == project),
-            (
-                Self::GitHub { repo, number },
-                TodoReferenceKind::GitHubPr {
-                    repo: ref_repo,
-                    number: ref_number,
-                },
-            ) => ref_number == number && ref_repo.eq_ignore_ascii_case(repo),
-            (
-                Self::GitHub { repo, number },
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: ref_repo,
-                    number: ref_number,
-                },
-            ) => {
-                ref_number == number
-                    && ref_repo
-                        .as_ref()
-                        .is_none_or(|r| r.eq_ignore_ascii_case(repo))
-            }
-            (
-                Self::GitHub { repo, number },
-                TodoReferenceKind::AmbiguousIssueOrPr {
-                    project,
-                    number: ref_number,
-                },
-            ) => {
-                ref_number == number
-                    && project
-                        .as_ref()
-                        .is_none_or(|p| p.eq_ignore_ascii_case(repo))
-            }
-            _ => false,
-        }
-    }
-
-    fn closes(&self, kind: &TodoReferenceKind, issue: u32) -> bool {
-        match (self, kind) {
-            (
-                Self::GitLab { project, .. },
-                TodoReferenceKind::GitLabIssue {
-                    project: ref_project,
-                    number,
-                },
-            ) => *number == issue && ref_project.as_ref().is_none_or(|p| p == project),
-            (
-                Self::GitHub { repo, .. },
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: ref_repo,
-                    number,
-                },
-            ) => {
-                *number == issue
-                    && ref_repo
-                        .as_ref()
-                        .is_none_or(|r| r.eq_ignore_ascii_case(repo))
-            }
-            (
-                Self::GitHub { repo, .. },
-                TodoReferenceKind::AmbiguousIssueOrPr { project, number },
-            ) => {
-                *number == issue
-                    && project
-                        .as_ref()
-                        .is_none_or(|p| p.eq_ignore_ascii_case(repo))
-            }
-            (
-                Self::GitLab {
-                    project: current, ..
-                },
-                TodoReferenceKind::AmbiguousIssueOrPr { project, number },
-            ) => *number == issue && project.as_ref().is_none_or(|p| p == current),
-            _ => false,
-        }
-    }
-}
-
-fn match_mr_todos(
-    references: &std::collections::HashSet<TodoReference>,
-    closing_issues: &[u32],
-    current_mr: Option<&CurrentMr>,
-) -> Vec<MergeRequestItem> {
-    let mut items = Vec::new();
-    let Some(current) = current_mr else {
-        return items;
-    };
-    for &issue_num in closing_issues {
-        let matching_refs: Vec<_> = references
-            .iter()
-            .filter(|r| current.closes(&r.kind, issue_num))
-            .cloned()
-            .collect();
-
-        if !matching_refs.is_empty() {
-            items.push(MergeRequestItem::ClosingIssue {
-                issue_number: issue_num,
-                references: matching_refs,
-            });
-        }
-    }
-
-    {
-        let self_refs: Vec<_> = references
-            .iter()
-            .filter(|r| current.is_referenced_by(&r.kind))
-            .cloned()
-            .collect();
-        if !self_refs.is_empty() {
-            items.push(MergeRequestItem::SelfReference {
-                references: self_refs,
-            });
-        }
-    }
-
-    items
-}
-
-fn print_mr_text_output<W: Write + ?Sized>(
-    writer: &mut W,
-    mr_issues: &[MergeRequestItem],
-    format: OutputFormat,
-) -> Result<()> {
-    match format {
-        OutputFormat::Json => {
-            let mr_output = MrTodosOutput {
-                items: mr_issues.to_vec(),
-                status: if mr_issues.is_empty() {
-                    "success".to_string()
-                } else {
-                    "failure".to_string()
-                },
-            };
-            let json = serde_json::to_string_pretty(&mr_output)?;
-            writeln!(writer, "{json}")?;
-        }
-        OutputFormat::Text => {
-            if mr_issues.is_empty() {
-                writeln!(
-                    writer,
-                    "{}",
-                    "No TODOs reference issues closed by this MR.".green()
-                )?;
-            } else {
-                writeln!(
-                    writer,
-                    "{}",
-                    "TODO comments that will be closed by this MR:"
-                        .yellow()
-                        .bold()
-                )?;
-                for item in mr_issues {
-                    match item {
-                        MergeRequestItem::ClosingIssue {
-                            issue_number,
-                            references,
-                        } => writeln!(
-                            writer,
-                            "{}: {} reference(s) found",
-                            format!("#{issue_number}").yellow(),
-                            references.len()
-                        )?,
-                        MergeRequestItem::SelfReference { references } => {
-                            for reference in references {
-                                writeln!(
-                                    writer,
-                                    "{}: references this MR itself",
-                                    reference.display().yellow()
-                                )?;
-                                write_location(writer, reference)?;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-async fn check_mr_todos(
-    references: &std::collections::HashSet<TodoReference>,
-    format: OutputFormat,
-    output_path: Option<PathBuf>,
-    project_detection: &ProjectDetection,
-    checker: &StatusChecker,
-) -> Result<()> {
-    let mr_issues = find_mr_todos(references, project_detection, checker).await?;
-
-    let mut output: Box<dyn Write> = if let Some(path) = output_path {
-        Box::new(File::create(path)?)
-    } else {
-        Box::new(io::stdout())
-    };
-
-    print_mr_text_output(&mut *output, &mr_issues, format)?;
-
-    if !mr_issues.is_empty() {
-        process::exit(1);
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
     use std::ffi::OsString;
+    use todo_curator::todo::TodoReferenceKind;
 
     #[test]
     fn default_log_level_is_info_when_ci_is_set() {
@@ -901,170 +634,8 @@ mod tests {
         assert_eq!(default_log_level(None), LevelFilter::WARN);
     }
 
-    fn local_mr_ref(number: u32) -> TodoReference {
-        TodoReference::new(
-            TodoReferenceKind::GitLabMr {
-                project: None,
-                number,
-            },
-            &format!("// TODO(!{number}): remove"),
-            "src/lib.rs",
-            1,
-            &format!("!{number}"),
-            None,
-        )
-    }
-
-    #[test]
-    fn todo_referencing_the_current_mr_is_reported() {
-        let references: HashSet<_> = [local_mr_ref(685), local_mr_ref(686)].into();
-
-        let current = CurrentMr::GitLab {
-            project: "group/proj".to_string(),
-            iid: 685,
-        };
-        let found = match_mr_todos(&references, &[], Some(&current));
-
-        let reported: Vec<_> = found
-            .iter()
-            .flat_map(|item| item.references())
-            .map(|r| r.original_reference.as_str())
-            .collect();
-        assert_eq!(reported, ["!685"]);
-    }
-
     fn github_ref(kind: TodoReferenceKind, original: &str) -> TodoReference {
         TodoReference::new(kind, "// TODO: remove", "src/lib.rs", 1, original, None)
-    }
-
-    #[test]
-    fn todo_referencing_the_current_github_pr_is_reported() {
-        let repo = "rigetti/proj".to_string();
-        let references: HashSet<_> = [
-            github_ref(
-                TodoReferenceKind::GitHubPr {
-                    repo: repo.clone(),
-                    number: 12,
-                },
-                "rigetti/proj#12",
-            ),
-            github_ref(
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: None,
-                    number: 12,
-                },
-                "#12",
-            ),
-            github_ref(
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: Some(repo.clone()),
-                    number: 12,
-                },
-                "rigetti/proj#12 (shorthand)",
-            ),
-            github_ref(
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: None,
-                    number: 13,
-                },
-                "#13",
-            ),
-            github_ref(
-                TodoReferenceKind::GitHubPr {
-                    repo: "rigetti/other".to_string(),
-                    number: 12,
-                },
-                "rigetti/other#12",
-            ),
-        ]
-        .into();
-
-        let current = CurrentMr::GitHub { repo, number: 12 };
-        let found = match_mr_todos(&references, &[], Some(&current));
-
-        let mut reported: Vec<_> = found
-            .iter()
-            .flat_map(|item| item.references())
-            .map(|r| r.original_reference.as_str())
-            .collect();
-        reported.sort_unstable();
-        assert_eq!(
-            reported,
-            ["#12", "rigetti/proj#12", "rigetti/proj#12 (shorthand)"]
-        );
-    }
-
-    #[test]
-    fn todo_referencing_an_issue_closed_by_the_github_pr_is_reported() {
-        let repo = "rigetti/proj".to_string();
-        let references: HashSet<_> = [
-            github_ref(
-                TodoReferenceKind::AmbiguousIssueOrPr {
-                    project: None,
-                    number: 5,
-                },
-                "#5",
-            ),
-            github_ref(
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: Some("rigetti/other".to_string()),
-                    number: 5,
-                },
-                "rigetti/other#5",
-            ),
-            github_ref(
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: None,
-                    number: 6,
-                },
-                "#6",
-            ),
-        ]
-        .into();
-
-        let current = CurrentMr::GitHub { repo, number: 12 };
-        let found = match_mr_todos(&references, &[5], Some(&current));
-
-        assert_eq!(found.len(), 1);
-        assert!(matches!(
-            &found[0],
-            MergeRequestItem::ClosingIssue { issue_number: 5, references }
-                if references.len() == 1 && references[0].original_reference == "#5"
-        ));
-    }
-
-    #[test]
-    fn ambiguous_issue_scope_matches_only_the_current_project() {
-        let same = TodoReferenceKind::AmbiguousIssueOrPr {
-            project: Some("group/project".into()),
-            number: 5,
-        };
-        let other = TodoReferenceKind::AmbiguousIssueOrPr {
-            project: Some("group/other".into()),
-            number: 5,
-        };
-        let github = CurrentMr::GitHub {
-            repo: "Group/Project".into(),
-            number: 5,
-        };
-        let gitlab = CurrentMr::GitLab {
-            project: "group/project".into(),
-            iid: 10,
-        };
-        assert!(github.closes(&same, 5));
-        assert!(github.is_referenced_by(&same));
-        assert!(!github.closes(&other, 5));
-        assert!(!github.is_referenced_by(&other));
-        assert!(gitlab.closes(&same, 5));
-        assert!(!gitlab.closes(&other, 5));
-        assert!(!gitlab.is_referenced_by(&same));
-        assert!(gitlab.closes(
-            &TodoReferenceKind::GitLabIssue {
-                project: Some("group/project".into()),
-                number: 5
-            },
-            5
-        ));
     }
 
     #[test]
