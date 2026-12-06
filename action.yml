@@ -34,7 +34,8 @@ inputs:
     default: "."
   exclude-file-regex:
     description: >-
-      Regex of files to skip. Note that this is a single regex, not a list.
+      Additional regex of files to skip, alongside the default exclusions.
+      Note that this is a single regex, not a list.
       Repositories whose own test fixtures contain TODO-shaped strings need
       this, or the checks will flag their fixtures.
     required: false
@@ -110,7 +111,7 @@ runs:
         [[ -z "${GITHUB_TOKEN:-}" ]] && unset GITHUB_TOKEN GH_TOKEN
         [[ -z "${GITLAB_TOKEN:-}" ]] && unset GITLAB_TOKEN
         # Passed as a flag rather than TODO_CURATOR_EXCLUDE_FILE_REGEX so that
-        # an unset input means "no filter" instead of "an empty regex".
+        # an unset input means "no additional filter" instead of "an empty regex".
         opts=()
         # validate-auth takes neither of these.
         if [[ '${{ inputs.command }}' == check-* ]]; then

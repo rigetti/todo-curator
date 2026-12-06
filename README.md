@@ -130,8 +130,16 @@ them. `check-invalid` needs no credentials at all. A token is also what keeps
 the install off GitHub's unauthenticated API rate limit, which can be as low as
 60 requests per hour per IP.
 
-If a repository's own tests or docs contain TODO-shaped text, set
-`exclude-file-regex` or the checks will flag them.
+Scanning commands (`check-*` and `search-ref`) exclude files matching
+`\.lock$|^(relint.*\.ya?ml|mermaid.*\.js)$|(^|/)CHANGELOG\.md$` by default.
+Patterns match paths relative to the scanned directory. Use
+`--exclude-file-regex` or `TODO_CURATOR_EXCLUDE_FILE_REGEX` to add another
+regex, for example when tests or docs contain TODO-shaped text. The action's
+`exclude-file-regex` input does the same.
+
+To disable the default exclusions, use `--exclude-file-defaults false` or set
+`TODO_CURATOR_EXCLUDE_FILE_DEFAULTS=false`. A custom regex still applies when
+defaults are disabled. In the action, the flag can be passed via `args`.
 
 ## Releasing
 

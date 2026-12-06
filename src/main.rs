@@ -23,6 +23,18 @@ enum OutputFormat {
     Json,
 }
 
+const DEFAULT_EXCLUDE_FILE_REGEX: &str =
+    r"\.lock$|^(relint.*\.ya?ml|mermaid.*\.js)$|(^|/)CHANGELOG\.md$";
+
+fn effective_exclude_file_regex(custom: Option<&str>, defaults: bool) -> String {
+    match (defaults, custom.filter(|regex| !regex.trim().is_empty())) {
+        (true, Some(regex)) => format!("{DEFAULT_EXCLUDE_FILE_REGEX}|{regex}"),
+        (true, None) => DEFAULT_EXCLUDE_FILE_REGEX.to_string(),
+        (false, Some(regex)) => regex.to_string(),
+        (false, None) => String::new(),
+    }
+}
+
 #[derive(Parser)]
 #[command(name = "todo-curator")]
 #[command(about = "Check TODO comments against issue/MR status", long_about = None)]
@@ -62,9 +74,18 @@ struct Args {
     #[arg(
         long,
         env = "TODO_CURATOR_EXCLUDE_FILE_REGEX",
-        help = "Regex pattern for files to exclude from linting"
+        help = "Additional regex pattern for files to exclude from linting"
     )]
     exclude_file_regex: Option<String>,
+
+    #[arg(
+        long,
+        env = "TODO_CURATOR_EXCLUDE_FILE_DEFAULTS",
+        default_value_t = true,
+        action = clap::ArgAction::Set,
+        help = "Enable default file exclusions"
+    )]
+    exclude_file_defaults: bool,
 }
 
 #[derive(Subcommand)]
@@ -155,9 +176,18 @@ enum Commands {
         #[arg(
             long,
             env = "TODO_CURATOR_EXCLUDE_FILE_REGEX",
-            help = "Regex pattern for files to exclude from the search"
+            help = "Additional regex pattern for files to exclude from the search"
         )]
         exclude_file_regex: Option<String>,
+
+        #[arg(
+            long,
+            env = "TODO_CURATOR_EXCLUDE_FILE_DEFAULTS",
+            default_value_t = true,
+            action = clap::ArgAction::Set,
+            help = "Enable default file exclusions"
+        )]
+        exclude_file_defaults: bool,
 
         #[arg(
             short = 'A',
@@ -247,6 +277,7 @@ async fn main() -> Result<()> {
         Commands::SearchRef {
             path,
             exclude_file_regex,
+            exclude_file_defaults,
             after_context,
             before_context,
             context,
@@ -256,12 +287,9 @@ async fn main() -> Result<()> {
                 before: before_context.or(context).unwrap_or(0),
                 after: after_context.or(context).unwrap_or(0),
             };
-            run_search_ref(
-                &path,
-                &references,
-                exclude_file_regex.as_deref().unwrap_or(""),
-                context,
-            );
+            let exclude_file_regex =
+                effective_exclude_file_regex(exclude_file_regex.as_deref(), exclude_file_defaults);
+            run_search_ref(&path, &references, &exclude_file_regex, context);
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -370,27 +398,36 @@ async fn authenticated_checker() -> Result<StatusChecker> {
 
 async fn run_check_closed(args: Args, project_detection: &ProjectDetection) -> Result<()> {
     let checker = authenticated_checker().await?;
-    let exclude_file_regex = args.exclude_file_regex.as_deref().unwrap_or("");
+    let exclude_file_regex = effective_exclude_file_regex(
+        args.exclude_file_regex.as_deref(),
+        args.exclude_file_defaults,
+    );
     let result = check_closed_references(
         args.path.clone(),
         project_detection,
         &checker,
-        exclude_file_regex,
+        &exclude_file_regex,
     )
     .await?;
     output_and_exit(&result, args.format, args.output)
 }
 
 fn run_check_invalid(args: Args, project_detection: &ProjectDetection) -> Result<()> {
-    let exclude_file_regex = args.exclude_file_regex.as_deref().unwrap_or("");
-    let result = check_invalid(&args.path, project_detection, exclude_file_regex)?;
+    let exclude_file_regex = effective_exclude_file_regex(
+        args.exclude_file_regex.as_deref(),
+        args.exclude_file_defaults,
+    );
+    let result = check_invalid(&args.path, project_detection, &exclude_file_regex)?;
     output_and_exit(&result, args.format, args.output)
 }
 
 async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Result<()> {
     let checker = authenticated_checker().await?;
-    let exclude_file_regex = args.exclude_file_regex.as_deref().unwrap_or("");
-    let extraction = extract_todos(&args.path, exclude_file_regex)?;
+    let exclude_file_regex = effective_exclude_file_regex(
+        args.exclude_file_regex.as_deref(),
+        args.exclude_file_defaults,
+    );
+    let extraction = extract_todos(&args.path, &exclude_file_regex)?;
     let mut closed_result =
         check_closed_from_extraction(&extraction, project_detection, &checker).await?;
     let invalid_result = check_invalid_from_extraction(&extraction, project_detection)?;
@@ -426,8 +463,11 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
 
 async fn run_check_mr_todos(args: Args, project_detection: &ProjectDetection) -> Result<()> {
     let checker = authenticated_checker().await?;
-    let exclude_file_regex = args.exclude_file_regex.as_deref().unwrap_or("");
-    let extraction = extract_todos(&args.path, exclude_file_regex)?;
+    let exclude_file_regex = effective_exclude_file_regex(
+        args.exclude_file_regex.as_deref(),
+        args.exclude_file_defaults,
+    );
+    let extraction = extract_todos(&args.path, &exclude_file_regex)?;
     check_mr_todos(
         &extraction.references,
         args.format,
