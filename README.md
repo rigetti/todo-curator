@@ -111,13 +111,13 @@ releases with [ubi](https://github.com/houseabsolute/ubi) and runs a check:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     gitlab-token: ${{ secrets.MY_GITLAB_TOKEN }}  # only for GitLab references
     command: check-all        # or check-closed / check-invalid /
-                              # check-change-request-closes / validate-auth
+                              # check-closed-by-current / validate-auth
     args: --format json       # optional
     path: .                   # optional
     exclude-file-regex: ""    # optional; a single regex, not a list
 ```
 
-`check-change-request-closes` must run in a change request (pull or merge
+`check-closed-by-current` must run in a change request (pull or merge
 request) context and with a token for the forge; it fails if it cannot
 determine the current change request.
 On GitLab it uses `CI_MERGE_REQUEST_IID`, then

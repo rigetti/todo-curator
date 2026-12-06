@@ -86,24 +86,24 @@ enum Commands {
         args: Args,
     },
 
-    #[command(about = "Run all checks (check-closed + check-invalid)")]
+    #[command(about = "Run all checks")]
     CheckAll {
         #[command(flatten)]
         args: Args,
     },
 
     #[command(
-        name = "check-change-request-closes",
-        aliases = ["check-mr-todos", "check-pr-todos", "check-closed-by"],
+        name = "check-closed-by-current",
+        visible_aliases = ["check-mr-todos", "check-pr-todos", "check-change-request-closes", "check-closed-by-mr", "check-closed-by-pr"],
         about = "Check for TODO comments that should be removed when current MR closes"
     )]
-    CheckChangeRequestCloses {
+    CheckClosedByCurrent {
         #[command(flatten)]
         args: Args,
     },
 
     #[command(
-        alias = "simplify-url",
+        visible_alias = "simplify-url",
         about = "Print the simplified form of each URL, as suggested by check-invalid",
         long_about = "Print the simplified form of each URL, as suggested by check-invalid.\n\n\
             URLs with no simplification are printed unchanged.\n\
@@ -124,7 +124,7 @@ enum Commands {
     },
 
     #[command(
-        alias = "expand-ref",
+        visible_alias = "expand-ref",
         about = "Print the full URL of each reference, the inverse of simplify-urls",
         long_about = "Print the full URL of each reference, the inverse of simplify-urls.\n\n\
             `#N` and `owner/repo#N` use the detected GitHub or GitLab forge; local `!N` and `&N` require a GitLab project.\n\
@@ -276,7 +276,7 @@ async fn main() -> Result<()> {
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
         Commands::CheckInvalid { args } => (CheckKind::Invalid, args),
         Commands::CheckAll { args } => (CheckKind::All, args),
-        Commands::CheckChangeRequestCloses { args } => (CheckKind::ChangeRequestTodos, args),
+        Commands::CheckClosedByCurrent { args } => (CheckKind::ChangeRequestTodos, args),
     };
 
     let project_detection = StatusChecker::detect_project(&args.path);

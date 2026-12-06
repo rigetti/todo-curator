@@ -421,7 +421,11 @@ fn test_change_request_check_fails_when_github_pr_is_unknown() {
 /// The old command names remain aliases of the canonical one.
 #[test]
 fn test_change_request_check_aliases_behave_like_the_canonical_name() {
-    for alias in ["check-mr-todos", "check-pr-todos", "check-closed-by"] {
+    for alias in [
+        "check-mr-todos",
+        "check-pr-todos",
+        "check-closed-by-current",
+    ] {
         let output = run_change_request_check(alias, "alias_no_pr", GITHUB_NON_PR_ENV);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{alias}: {stderr}");
@@ -1260,7 +1264,7 @@ fn test_usage_spec_flag_prints_spec() {
         "check-closed",
         "check-invalid",
         "check-all",
-        "check-change-request-closes",
+        "check-closed-by-current",
         "validate-auth",
     ] {
         assert!(
