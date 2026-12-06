@@ -686,6 +686,13 @@ impl CurrentMr {
                     number: ref_number,
                 },
             ) => ref_number == number && ref_repo.as_ref().is_none_or(|r| r == repo),
+            (
+                Self::GitHub { number, .. },
+                TodoReferenceKind::GitLabIssue {
+                    project: None,
+                    number: ref_number,
+                },
+            ) => ref_number == number,
             _ => false,
         }
     }
@@ -706,6 +713,13 @@ impl CurrentMr {
                     number,
                 },
             ) => *number == issue && ref_repo.as_ref().is_none_or(|r| r == repo),
+            (
+                Self::GitHub { .. },
+                TodoReferenceKind::GitLabIssue {
+                    project: None,
+                    number,
+                },
+            ) => *number == issue,
             _ => false,
         }
     }
@@ -962,8 +976,8 @@ mod tests {
         let repo = "rigetti/proj".to_string();
         let references: HashSet<_> = [
             github_ref(
-                TodoReferenceKind::GitHubIssueOrPr {
-                    repo: None,
+                TodoReferenceKind::GitLabIssue {
+                    project: None,
                     number: 5,
                 },
                 "#5",

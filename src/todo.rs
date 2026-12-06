@@ -85,10 +85,27 @@ impl TodoReferenceKind {
             ProjectDetection::GitLab(project) => Some(project.clone()),
             _ => None,
         };
+        let local_github_project = || match project_detection {
+            ProjectDetection::GitHub(repo) => Some(repo.clone()),
+            _ => None,
+        };
         Some(match self {
-            Self::GitLabIssue { project, number } => Self::GitLabIssue {
-                project: Some(project.clone().or_else(local_project)?),
-                number: *number,
+            Self::GitLabIssue { project, number } => match project {
+                Some(project) => Self::GitLabIssue {
+                    project: Some(project.clone()),
+                    number: *number,
+                },
+                None => match project_detection {
+                    ProjectDetection::GitHub(_) => Self::GitHubIssueOrPr {
+                        repo: local_github_project(),
+                        number: *number,
+                    },
+                    ProjectDetection::GitLab(_) => Self::GitLabIssue {
+                        project: local_project(),
+                        number: *number,
+                    },
+                    ProjectDetection::None => return None,
+                },
             },
             Self::GitLabMr { project, number } => Self::GitLabMr {
                 project: Some(project.clone().or_else(local_project)?),
@@ -103,7 +120,10 @@ impl TodoReferenceKind {
             },
             Self::GitLabWorkItem { .. } => self.clone(),
             Self::GitHubIssueOrPr { repo, number } => Self::GitHubIssueOrPr {
-                repo: Some(repo.clone()?),
+                repo: Some(match repo {
+                    Some(repo) => repo.clone(),
+                    None => local_github_project()?,
+                }),
                 number: *number,
             },
             Self::GitHubPr { repo, number } => Self::GitHubIssueOrPr {
@@ -989,5 +1009,28 @@ impl TodoExtractor {
             references,
             lint_violations,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_bare_reference_as_github_issue_in_github_project() {
+        let kind = TodoReferenceKind::GitLabIssue {
+            project: None,
+            number: 71,
+        };
+
+        assert_eq!(
+            kind.resolve(&ProjectDetection::GitHub(
+                "rigetti/todo-curator".to_string()
+            )),
+            Some(TodoReferenceKind::GitHubIssueOrPr {
+                repo: Some("rigetti/todo-curator".to_string()),
+                number: 71,
+            })
+        );
     }
 }
