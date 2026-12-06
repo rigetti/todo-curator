@@ -1,5 +1,5 @@
 use crate::{write_location, OutputFormat};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -46,33 +46,38 @@ pub(crate) async fn find_change_request_todos(
 ) -> Result<Vec<ChangeRequestItem>> {
     match project_detection {
         ProjectDetection::GitLab(project) => {
-            let mr = checker.get_current_gitlab_mr(project).await?;
-            let current = CurrentChangeRequest::GitLab {
-                project: project.clone(),
-                iid: mr.iid,
-            };
-            Ok(match_change_request_todos(
-                references,
-                &mr.closing_issues,
-                Some(&current),
-            ))
+            let current: Vec<_> = checker
+                .get_current_gitlab_mrs(project)
+                .await?
+                .into_iter()
+                .map(|mr| {
+                    (
+                        CurrentChangeRequest::GitLab {
+                            project: project.clone(),
+                            iid: mr.iid,
+                        },
+                        mr.closing_issues,
+                    )
+                })
+                .collect();
+            Ok(match_all_change_request_todos(references, &current))
         }
         ProjectDetection::GitHub(repo) => {
-            let number = StatusChecker::current_github_pr_number().context(
-                "cannot determine the current pull request: \
-                 GITHUB_REF is not `refs/pull/<number>/...`, \
-                 and GITHUB_EVENT_PATH is unset or has no readable `pull_request.number`",
-            )?;
-            let pr = checker.get_github_pr(repo, number).await?;
-            let current = CurrentChangeRequest::GitHub {
-                repo: repo.clone(),
-                number: pr.iid,
-            };
-            Ok(match_change_request_todos(
-                references,
-                &pr.closing_issues,
-                Some(&current),
-            ))
+            let current: Vec<_> = checker
+                .get_current_github_prs(repo)
+                .await?
+                .into_iter()
+                .map(|pr| {
+                    (
+                        CurrentChangeRequest::GitHub {
+                            repo: repo.clone(),
+                            number: pr.iid,
+                        },
+                        pr.closing_issues,
+                    )
+                })
+                .collect();
+            Ok(match_all_change_request_todos(references, &current))
         }
         ProjectDetection::None => {
             anyhow::bail!(
@@ -171,6 +176,63 @@ impl CurrentChangeRequest {
             _ => false,
         }
     }
+}
+
+/// Match against several current change requests at once, merging their results:
+/// one `ClosingIssue` per issue and one `SelfReference`, with no reference repeated.
+fn match_all_change_request_todos(
+    references: &std::collections::HashSet<TodoReference>,
+    current: &[(CurrentChangeRequest, Vec<u32>)],
+) -> Vec<ChangeRequestItem> {
+    let mut closing: Vec<(u32, Vec<TodoReference>)> = Vec::new();
+    let mut self_refs: Vec<TodoReference> = Vec::new();
+
+    for (request, closing_issues) in current {
+        for item in match_change_request_todos(references, closing_issues, Some(request)) {
+            match item {
+                ChangeRequestItem::ClosingIssue {
+                    issue_number,
+                    references,
+                } => {
+                    let index = closing
+                        .iter()
+                        .position(|(number, _)| *number == issue_number)
+                        .unwrap_or_else(|| {
+                            closing.push((issue_number, Vec::new()));
+                            closing.len() - 1
+                        });
+                    for reference in references {
+                        if !closing[index].1.contains(&reference) {
+                            closing[index].1.push(reference);
+                        }
+                    }
+                }
+                ChangeRequestItem::SelfReference { references } => {
+                    for reference in references {
+                        if !self_refs.contains(&reference) {
+                            self_refs.push(reference);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut items: Vec<_> = closing
+        .into_iter()
+        .map(
+            |(issue_number, references)| ChangeRequestItem::ClosingIssue {
+                issue_number,
+                references,
+            },
+        )
+        .collect();
+    if !self_refs.is_empty() {
+        items.push(ChangeRequestItem::SelfReference {
+            references: self_refs,
+        });
+    }
+    items
 }
 
 fn match_change_request_todos(
@@ -435,6 +497,78 @@ mod tests {
             ChangeRequestItem::ClosingIssue { issue_number: 5, references }
                 if references.len() == 1 && references[0].original_reference == "#5"
         ));
+    }
+
+    #[test]
+    fn several_change_requests_are_all_checked_and_merged() {
+        let issue_ref = |number: u32| {
+            github_ref(
+                TodoReferenceKind::GitHubIssueOrPr { repo: None, number },
+                &format!("#{number}"),
+            )
+        };
+        let pr_ref = |number: u32| {
+            github_ref(
+                TodoReferenceKind::GitHubPr {
+                    repo: "rigetti/proj".to_string(),
+                    number,
+                },
+                &format!("rigetti/proj#{number}"),
+            )
+        };
+        let references: HashSet<_> = [
+            issue_ref(5),
+            issue_ref(6),
+            issue_ref(7),
+            pr_ref(12),
+            pr_ref(13),
+            pr_ref(14),
+        ]
+        .into();
+        let current = |number| CurrentChangeRequest::GitHub {
+            repo: "rigetti/proj".to_string(),
+            number,
+        };
+
+        let found = match_all_change_request_todos(
+            &references,
+            &[(current(12), vec![5]), (current(13), vec![5, 6])],
+        );
+
+        let mut closing: Vec<_> = found
+            .iter()
+            .filter_map(|item| match item {
+                ChangeRequestItem::ClosingIssue {
+                    issue_number,
+                    references,
+                } => Some((
+                    *issue_number,
+                    references
+                        .iter()
+                        .map(|r| r.original_reference.clone())
+                        .collect::<Vec<_>>(),
+                )),
+                ChangeRequestItem::SelfReference { .. } => None,
+            })
+            .collect();
+        closing.sort();
+        assert_eq!(
+            closing,
+            [(5, vec!["#5".to_string()]), (6, vec!["#6".to_string()])]
+        );
+
+        let self_refs: Vec<_> = found
+            .iter()
+            .filter(|item| matches!(item, ChangeRequestItem::SelfReference { .. }))
+            .collect();
+        assert_eq!(self_refs.len(), 1);
+        let mut reported: Vec<_> = self_refs[0]
+            .references()
+            .iter()
+            .map(|r| r.original_reference.as_str())
+            .collect();
+        reported.sort_unstable();
+        assert_eq!(reported, ["rigetti/proj#12", "rigetti/proj#13"]);
     }
 
     #[test]

@@ -409,6 +409,10 @@ fn test_change_request_check_fails_when_github_pr_is_unknown() {
         "Error should explain how the pull request is determined. Got:\n{stderr}"
     );
     assert!(
+        stderr.contains("HEAD is not on a branch"),
+        "Error should say that the branch fallback was tried. Got:\n{stderr}"
+    );
+    assert!(
         !stderr.contains("401"),
         "The failure should not be an authentication error. Got:\n{stderr}"
     );
