@@ -1,7 +1,10 @@
 mod change_request_todos;
 
 use anyhow::Result;
-use change_request_todos::{check_mr_todos, find_mr_todos, print_mr_text_output, MergeRequestItem};
+use change_request_todos::{
+    check_change_request_todos, find_change_request_todos, print_change_request_text_output,
+    ChangeRequestItem,
+};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 use std::collections::BTreeMap;
@@ -203,7 +206,7 @@ enum CheckKind {
     Closed,
     Invalid,
     All,
-    MrTodos,
+    ChangeRequestTodos,
 }
 
 fn default_log_level(ci: Option<std::ffi::OsString>) -> LevelFilter {
@@ -273,7 +276,7 @@ async fn main() -> Result<()> {
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
         Commands::CheckInvalid { args } => (CheckKind::Invalid, args),
         Commands::CheckAll { args } => (CheckKind::All, args),
-        Commands::CheckChangeRequestCloses { args } => (CheckKind::MrTodos, args),
+        Commands::CheckChangeRequestCloses { args } => (CheckKind::ChangeRequestTodos, args),
     };
 
     let project_detection = StatusChecker::detect_project(&args.path);
@@ -293,7 +296,9 @@ async fn main() -> Result<()> {
         CheckKind::Closed => run_check_closed(args, &project_detection).await,
         CheckKind::Invalid => run_check_invalid(args, &project_detection),
         CheckKind::All => run_check_all(args, &project_detection).await,
-        CheckKind::MrTodos => run_check_mr_todos(args, &project_detection).await,
+        CheckKind::ChangeRequestTodos => {
+            run_check_change_request_todos(args, &project_detection).await
+        }
     }
 }
 
@@ -404,16 +409,21 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
         .lint_violations
         .extend(invalid_result.lint_violations);
 
-    let mr_issues: Vec<MergeRequestItem> =
-        match find_mr_todos(&extraction.references, project_detection, &checker).await {
-            Ok(items) => items,
-            Err(error) => {
-                tracing::warn!(
-                    "skipping the check for TODOs closed by the current change request: {error:#}"
-                );
-                Vec::new()
-            }
-        };
+    let mr_issues: Vec<ChangeRequestItem> = match find_change_request_todos(
+        &extraction.references,
+        project_detection,
+        &checker,
+    )
+    .await
+    {
+        Ok(items) => items,
+        Err(error) => {
+            tracing::warn!(
+                "skipping the check for TODOs closed by the current change request: {error:#}"
+            );
+            Vec::new()
+        }
+    };
 
     if closed_result.has_errors() || !mr_issues.is_empty() {
         closed_result.status = "failure".to_string();
@@ -422,11 +432,11 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
     if let Some(ref p) = args.output {
         let mut file = File::create(p)?;
         print_output(&mut file, &closed_result, args.format)?;
-        print_mr_text_output(&mut file, &mr_issues, args.format)?;
+        print_change_request_text_output(&mut file, &mr_issues, args.format)?;
     } else {
         let mut stdout = io::stdout();
         print_output(&mut stdout, &closed_result, args.format)?;
-        print_mr_text_output(&mut stdout, &mr_issues, args.format)?;
+        print_change_request_text_output(&mut stdout, &mr_issues, args.format)?;
     }
 
     if closed_result.has_errors() || !mr_issues.is_empty() {
@@ -435,11 +445,14 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
     Ok(())
 }
 
-async fn run_check_mr_todos(args: Args, project_detection: &ProjectDetection) -> Result<()> {
+async fn run_check_change_request_todos(
+    args: Args,
+    project_detection: &ProjectDetection,
+) -> Result<()> {
     let checker = authenticated_checker().await?;
     let exclude_file_regex = args.exclude_file_regex.as_deref().unwrap_or("");
     let extraction = extract_todos(&args.path, exclude_file_regex)?;
-    check_mr_todos(
+    check_change_request_todos(
         &extraction.references,
         args.format,
         args.output,

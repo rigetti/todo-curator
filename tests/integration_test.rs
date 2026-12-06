@@ -904,7 +904,7 @@ fn test_extractor_multiple_todos_on_one_line() {
             refs.iter().any(|r| matches!(
                 r,
                 TodoReference {
-                    kind: TodoReferenceKind::AmbiguousIssueOrPr { project: None, number: n },
+                    kind: TodoReferenceKind::ForgeRelativeReference { project: None, number: n },
                     ..
                 } if *n == number
             )),
@@ -983,7 +983,7 @@ fn test_parenthesized_todo_extraction() {
     let expected = [
         (
             "TODO(#100)",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 100,
             },
@@ -1008,7 +1008,7 @@ fn test_parenthesized_todo_extraction() {
         ),
         (
             "TODO (#800)",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 800,
             },
@@ -1025,21 +1025,21 @@ fn test_parenthesized_todo_extraction() {
         ("TODO (&840)", gitlab_epic(None, 840)),
         (
             "#7 from comma-delimited TODO list",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 7,
             },
         ),
         (
             "#8 from comma-delimited TODO list",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 8,
             },
         ),
         (
             "#9 from comma-delimited TODO list",
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: None,
                 number: 9,
             },
@@ -1160,7 +1160,7 @@ fn test_cross_project_shorthand_disambiguation() {
         refs.iter().any(|r| matches!(
             r,
             TodoReference {
-                kind: TodoReferenceKind::AmbiguousIssueOrPr {
+                kind: TodoReferenceKind::ForgeRelativeReference {
                     project: Some(p),
                     number: 7,
                     ..
@@ -1384,7 +1384,7 @@ fn test_bare_shorthand_accepts_dotted_project() {
     );
     assert_eq!(
         find_ref(&extraction, "rigetti/my.repo#180").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: Some("rigetti/my.repo".to_string()),
             number: 180,
         }
@@ -1614,7 +1614,7 @@ fn test_work_item_parsing_does_not_regress_issues_and_epics() {
     );
     assert_eq!(
         find_ref(&extraction, "group/proj#4").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: Some("group/proj".to_string()),
             number: 4
         }
@@ -1663,7 +1663,7 @@ fn test_work_item_with_other_refs_on_one_line() {
     );
     assert!(matches!(
         find_ref(&extraction, "group/proj#4").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: Some(_),
             number: 4
         }
@@ -1674,7 +1674,7 @@ fn test_work_item_with_other_refs_on_one_line() {
     ));
     assert!(matches!(
         find_ref(&extraction, "#7").kind,
-        TodoReferenceKind::AmbiguousIssueOrPr {
+        TodoReferenceKind::ForgeRelativeReference {
             project: None,
             number: 7
         }

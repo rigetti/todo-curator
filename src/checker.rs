@@ -88,9 +88,9 @@ enum GitLabMrSelector {
     SourceBranch(String),
 }
 
-/// The merge request or pull request under check.
+/// The change request (merge request or pull request) under check.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CurrentMrInfo {
+pub struct CurrentChangeRequestInfo {
     pub iid: u32,
     pub closing_issues: Vec<u32>,
 }
@@ -486,22 +486,34 @@ impl StatusChecker {
         reference: &TodoReference,
     ) -> Result<Option<ClosedReference>> {
         match &reference.kind {
-            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => match default_project {
-                ProjectDetection::GitHub(_) => {
-                    self.check_github_issue(default_project, reference, project.as_deref(), *number)
+            TodoReferenceKind::ForgeRelativeReference { project, number } => {
+                match default_project {
+                    ProjectDetection::GitHub(_) => {
+                        self.check_github_issue(
+                            default_project,
+                            reference,
+                            project.as_deref(),
+                            *number,
+                        )
                         .await
-                }
-                ProjectDetection::GitLab(_) => {
-                    self.check_gitlab_issue(default_project, reference, project.as_deref(), *number)
+                    }
+                    ProjectDetection::GitLab(_) => {
+                        self.check_gitlab_issue(
+                            default_project,
+                            reference,
+                            project.as_deref(),
+                            *number,
+                        )
                         .await
+                    }
+                    ProjectDetection::None => {
+                        anyhow::bail!(
+                            "Cannot resolve {} without a detected forge",
+                            reference.display()
+                        )
+                    }
                 }
-                ProjectDetection::None => {
-                    anyhow::bail!(
-                        "Cannot resolve {} without a detected forge",
-                        reference.display()
-                    )
-                }
-            },
+            }
             TodoReferenceKind::GitLabIssue {
                 project, number, ..
             } => {
@@ -930,7 +942,7 @@ impl StatusChecker {
     /// The MR comes from `CI_MERGE_REQUEST_IID`, else from the open MR whose source branch is
     /// `CI_MERGE_REQUEST_SOURCE_BRANCH_NAME` or, outside GitLab CI, the branch at `HEAD`.
     /// Fails if the MR cannot be determined or the lookup fails.
-    pub async fn get_current_mr(&self, project: &str) -> Result<CurrentMrInfo> {
+    pub async fn get_current_gitlab_mr(&self, project: &str) -> Result<CurrentChangeRequestInfo> {
         let client = self
             .gitlab_client
             .as_ref()
@@ -984,7 +996,7 @@ impl StatusChecker {
             .filter_map(|m| m.as_str().parse::<u32>().ok())
             .collect();
 
-        Ok(CurrentMrInfo {
+        Ok(CurrentChangeRequestInfo {
             iid: mr.iid,
             closing_issues: issues,
         })
@@ -1023,7 +1035,7 @@ impl StatusChecker {
     }
 
     /// Issues in `repo` that pull request `number` will close, per GitHub's `closingIssuesReferences`.
-    pub async fn get_github_pr(&self, repo: &str, number: u32) -> Result<CurrentMrInfo> {
+    pub async fn get_github_pr(&self, repo: &str, number: u32) -> Result<CurrentChangeRequestInfo> {
         let client = self
             .github_client
             .as_ref()
@@ -1053,7 +1065,7 @@ impl StatusChecker {
         response: &serde_json::Value,
         repo: &str,
         number: u32,
-    ) -> Option<CurrentMrInfo> {
+    ) -> Option<CurrentChangeRequestInfo> {
         let pr = response.pointer("/data/repository/pullRequest")?;
         let nodes = pr.pointer("/closingIssuesReferences/nodes")?.as_array()?;
         let closing_issues = nodes
@@ -1065,7 +1077,7 @@ impl StatusChecker {
             })
             .filter_map(|node| node.get("number")?.as_u64()?.try_into().ok())
             .collect();
-        Some(CurrentMrInfo {
+        Some(CurrentChangeRequestInfo {
             iid: number,
             closing_issues,
         })
@@ -1369,7 +1381,7 @@ mod tests {
             gitlab_token_present: false,
         };
         let reference = TodoReference::new(
-            TodoReferenceKind::AmbiguousIssueOrPr {
+            TodoReferenceKind::ForgeRelativeReference {
                 project: Some("owner/repo".into()),
                 number: 7,
             },
@@ -1399,7 +1411,7 @@ mod tests {
         }}}});
         assert_eq!(
             StatusChecker::parse_github_closing_issues(&response, "rigetti/todo-curator", 72),
-            Some(CurrentMrInfo {
+            Some(CurrentChangeRequestInfo {
                 iid: 72,
                 closing_issues: vec![1]
             })

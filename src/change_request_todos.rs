@@ -9,16 +9,16 @@ use std::process;
 use todo_curator::checker::{ProjectDetection, StatusChecker};
 use todo_curator::todo::{TodoReference, TodoReferenceKind};
 
-/// JSON output format for MR TODO check results
+/// JSON output format for change request TODO check results
 #[derive(Debug, Serialize, Deserialize)]
-struct MrTodosOutput {
-    items: Vec<MergeRequestItem>,
+struct ChangeRequestTodosOutput {
+    items: Vec<ChangeRequestItem>,
     status: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum MergeRequestItem {
+pub(crate) enum ChangeRequestItem {
     ClosingIssue {
         issue_number: u32,
         references: Vec<TodoReference>,
@@ -28,7 +28,7 @@ pub(crate) enum MergeRequestItem {
     },
 }
 
-impl MergeRequestItem {
+impl ChangeRequestItem {
     #[cfg(test)]
     fn references(&self) -> &[TodoReference] {
         match self {
@@ -39,19 +39,19 @@ impl MergeRequestItem {
     }
 }
 
-pub(crate) async fn find_mr_todos(
+pub(crate) async fn find_change_request_todos(
     references: &std::collections::HashSet<TodoReference>,
     project_detection: &ProjectDetection,
     checker: &StatusChecker,
-) -> Result<Vec<MergeRequestItem>> {
+) -> Result<Vec<ChangeRequestItem>> {
     match project_detection {
         ProjectDetection::GitLab(project) => {
-            let mr = checker.get_current_mr(project).await?;
-            let current = CurrentMr::GitLab {
+            let mr = checker.get_current_gitlab_mr(project).await?;
+            let current = CurrentChangeRequest::GitLab {
                 project: project.clone(),
                 iid: mr.iid,
             };
-            Ok(match_mr_todos(
+            Ok(match_change_request_todos(
                 references,
                 &mr.closing_issues,
                 Some(&current),
@@ -64,11 +64,11 @@ pub(crate) async fn find_mr_todos(
                  and GITHUB_EVENT_PATH is unset or has no readable `pull_request.number`",
             )?;
             let pr = checker.get_github_pr(repo, number).await?;
-            let current = CurrentMr::GitHub {
+            let current = CurrentChangeRequest::GitHub {
                 repo: repo.clone(),
                 number: pr.iid,
             };
-            Ok(match_mr_todos(
+            Ok(match_change_request_todos(
                 references,
                 &pr.closing_issues,
                 Some(&current),
@@ -82,12 +82,12 @@ pub(crate) async fn find_mr_todos(
     }
 }
 
-enum CurrentMr {
+enum CurrentChangeRequest {
     GitLab { project: String, iid: u32 },
     GitHub { repo: String, number: u32 },
 }
 
-impl CurrentMr {
+impl CurrentChangeRequest {
     fn is_referenced_by(&self, kind: &TodoReferenceKind) -> bool {
         match (self, kind) {
             (
@@ -118,7 +118,7 @@ impl CurrentMr {
             }
             (
                 Self::GitHub { repo, number },
-                TodoReferenceKind::AmbiguousIssueOrPr {
+                TodoReferenceKind::ForgeRelativeReference {
                     project,
                     number: ref_number,
                 },
@@ -155,7 +155,7 @@ impl CurrentMr {
             }
             (
                 Self::GitHub { repo, .. },
-                TodoReferenceKind::AmbiguousIssueOrPr { project, number },
+                TodoReferenceKind::ForgeRelativeReference { project, number },
             ) => {
                 *number == issue
                     && project
@@ -166,18 +166,18 @@ impl CurrentMr {
                 Self::GitLab {
                     project: current, ..
                 },
-                TodoReferenceKind::AmbiguousIssueOrPr { project, number },
+                TodoReferenceKind::ForgeRelativeReference { project, number },
             ) => *number == issue && project.as_ref().is_none_or(|p| p == current),
             _ => false,
         }
     }
 }
 
-fn match_mr_todos(
+fn match_change_request_todos(
     references: &std::collections::HashSet<TodoReference>,
     closing_issues: &[u32],
-    current_mr: Option<&CurrentMr>,
-) -> Vec<MergeRequestItem> {
+    current_mr: Option<&CurrentChangeRequest>,
+) -> Vec<ChangeRequestItem> {
     let mut items = Vec::new();
     let Some(current) = current_mr else {
         return items;
@@ -190,7 +190,7 @@ fn match_mr_todos(
             .collect();
 
         if !matching_refs.is_empty() {
-            items.push(MergeRequestItem::ClosingIssue {
+            items.push(ChangeRequestItem::ClosingIssue {
                 issue_number: issue_num,
                 references: matching_refs,
             });
@@ -204,7 +204,7 @@ fn match_mr_todos(
             .cloned()
             .collect();
         if !self_refs.is_empty() {
-            items.push(MergeRequestItem::SelfReference {
+            items.push(ChangeRequestItem::SelfReference {
                 references: self_refs,
             });
         }
@@ -213,14 +213,14 @@ fn match_mr_todos(
     items
 }
 
-pub(crate) fn print_mr_text_output<W: Write + ?Sized>(
+pub(crate) fn print_change_request_text_output<W: Write + ?Sized>(
     writer: &mut W,
-    mr_issues: &[MergeRequestItem],
+    mr_issues: &[ChangeRequestItem],
     format: OutputFormat,
 ) -> Result<()> {
     match format {
         OutputFormat::Json => {
-            let mr_output = MrTodosOutput {
+            let mr_output = ChangeRequestTodosOutput {
                 items: mr_issues.to_vec(),
                 status: if mr_issues.is_empty() {
                     "success".to_string()
@@ -248,7 +248,7 @@ pub(crate) fn print_mr_text_output<W: Write + ?Sized>(
                 )?;
                 for item in mr_issues {
                     match item {
-                        MergeRequestItem::ClosingIssue {
+                        ChangeRequestItem::ClosingIssue {
                             issue_number,
                             references,
                         } => writeln!(
@@ -257,7 +257,7 @@ pub(crate) fn print_mr_text_output<W: Write + ?Sized>(
                             format!("#{issue_number}").yellow(),
                             references.len()
                         )?,
-                        MergeRequestItem::SelfReference { references } => {
+                        ChangeRequestItem::SelfReference { references } => {
                             for reference in references {
                                 writeln!(
                                     writer,
@@ -275,14 +275,14 @@ pub(crate) fn print_mr_text_output<W: Write + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn check_mr_todos(
+pub(crate) async fn check_change_request_todos(
     references: &std::collections::HashSet<TodoReference>,
     format: OutputFormat,
     output_path: Option<PathBuf>,
     project_detection: &ProjectDetection,
     checker: &StatusChecker,
 ) -> Result<()> {
-    let mr_issues = find_mr_todos(references, project_detection, checker).await?;
+    let mr_issues = find_change_request_todos(references, project_detection, checker).await?;
 
     let mut output: Box<dyn Write> = if let Some(path) = output_path {
         Box::new(File::create(path)?)
@@ -290,7 +290,7 @@ pub(crate) async fn check_mr_todos(
         Box::new(io::stdout())
     };
 
-    print_mr_text_output(&mut *output, &mr_issues, format)?;
+    print_change_request_text_output(&mut *output, &mr_issues, format)?;
 
     if !mr_issues.is_empty() {
         process::exit(1);
@@ -322,11 +322,11 @@ mod tests {
     fn todo_referencing_the_current_mr_is_reported() {
         let references: HashSet<_> = [local_mr_ref(685), local_mr_ref(686)].into();
 
-        let current = CurrentMr::GitLab {
+        let current = CurrentChangeRequest::GitLab {
             project: "group/proj".to_string(),
             iid: 685,
         };
-        let found = match_mr_todos(&references, &[], Some(&current));
+        let found = match_change_request_todos(&references, &[], Some(&current));
 
         let reported: Vec<_> = found
             .iter()
@@ -382,8 +382,8 @@ mod tests {
         ]
         .into();
 
-        let current = CurrentMr::GitHub { repo, number: 12 };
-        let found = match_mr_todos(&references, &[], Some(&current));
+        let current = CurrentChangeRequest::GitHub { repo, number: 12 };
+        let found = match_change_request_todos(&references, &[], Some(&current));
 
         let mut reported: Vec<_> = found
             .iter()
@@ -402,7 +402,7 @@ mod tests {
         let repo = "rigetti/proj".to_string();
         let references: HashSet<_> = [
             github_ref(
-                TodoReferenceKind::AmbiguousIssueOrPr {
+                TodoReferenceKind::ForgeRelativeReference {
                     project: None,
                     number: 5,
                 },
@@ -425,32 +425,32 @@ mod tests {
         ]
         .into();
 
-        let current = CurrentMr::GitHub { repo, number: 12 };
-        let found = match_mr_todos(&references, &[5], Some(&current));
+        let current = CurrentChangeRequest::GitHub { repo, number: 12 };
+        let found = match_change_request_todos(&references, &[5], Some(&current));
 
         assert_eq!(found.len(), 1);
         assert!(matches!(
             &found[0],
-            MergeRequestItem::ClosingIssue { issue_number: 5, references }
+            ChangeRequestItem::ClosingIssue { issue_number: 5, references }
                 if references.len() == 1 && references[0].original_reference == "#5"
         ));
     }
 
     #[test]
     fn ambiguous_issue_scope_matches_only_the_current_project() {
-        let same = TodoReferenceKind::AmbiguousIssueOrPr {
+        let same = TodoReferenceKind::ForgeRelativeReference {
             project: Some("group/project".into()),
             number: 5,
         };
-        let other = TodoReferenceKind::AmbiguousIssueOrPr {
+        let other = TodoReferenceKind::ForgeRelativeReference {
             project: Some("group/other".into()),
             number: 5,
         };
-        let github = CurrentMr::GitHub {
+        let github = CurrentChangeRequest::GitHub {
             repo: "Group/Project".into(),
             number: 5,
         };
-        let gitlab = CurrentMr::GitLab {
+        let gitlab = CurrentChangeRequest::GitLab {
             project: "group/project".into(),
             iid: 10,
         };
