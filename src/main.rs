@@ -509,7 +509,7 @@ fn write_location<W: Write + ?Sized>(writer: &mut W, reference: &TodoReference) 
     Ok(())
 }
 
-fn write_source_line<W: Write>(writer: &mut W, reference: &TodoReference) -> Result<()> {
+fn write_source_line<W: Write + ?Sized>(writer: &mut W, reference: &TodoReference) -> Result<()> {
     let source = reference.source_line();
     if !source.is_empty() {
         writeln!(writer, "  {}", source.dimmed())?;

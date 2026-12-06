@@ -1,4 +1,4 @@
-use crate::{write_location, OutputFormat};
+use crate::{write_location, write_source_line, OutputFormat};
 use anyhow::Result;
 use colored::Colorize;
 use serde::{Deserialize, Serialize};
@@ -313,12 +313,17 @@ pub(crate) fn print_change_request_text_output<W: Write + ?Sized>(
                         ChangeRequestItem::ClosingIssue {
                             issue_number,
                             references,
-                        } => writeln!(
-                            writer,
-                            "{}: {} reference(s) found",
-                            format!("#{issue_number}").yellow(),
-                            references.len()
-                        )?,
+                        } => {
+                            writeln!(
+                                writer,
+                                "{}: closed by this MR",
+                                format!("#{issue_number}").yellow()
+                            )?;
+                            for reference in references {
+                                write_location(writer, reference)?;
+                                write_source_line(writer, reference)?;
+                            }
+                        }
                         ChangeRequestItem::SelfReference { references } => {
                             for reference in references {
                                 writeln!(
@@ -327,6 +332,7 @@ pub(crate) fn print_change_request_text_output<W: Write + ?Sized>(
                                     reference.display().yellow()
                                 )?;
                                 write_location(writer, reference)?;
+                                write_source_line(writer, reference)?;
                             }
                         }
                     }
@@ -497,6 +503,72 @@ mod tests {
             ChangeRequestItem::ClosingIssue { issue_number: 5, references }
                 if references.len() == 1 && references[0].original_reference == "#5"
         ));
+    }
+
+    fn text_output(items: &[ChangeRequestItem]) -> String {
+        let mut out = Vec::new();
+        print_change_request_text_output(&mut out, items, OutputFormat::Text).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn closing_issue_output_lists_each_matched_line() {
+        let reference = |file: &str, line: u64, source: &str| {
+            TodoReference::new(
+                TodoReferenceKind::GitHubIssueOrPr {
+                    repo: None,
+                    number: 5,
+                },
+                source,
+                file,
+                line,
+                "#5",
+                None,
+            )
+        };
+        let text = text_output(&[ChangeRequestItem::ClosingIssue {
+            issue_number: 5,
+            references: vec![
+                reference("src/lib.rs", 42, "// TODO(#5): remove the shim"),
+                reference("README.md", 7, "<!-- TODO(#5): update docs -->"),
+            ],
+        }]);
+
+        for expected in [
+            "#5",
+            "src/lib.rs",
+            "42",
+            "// TODO(#5): remove the shim",
+            "README.md",
+            "7",
+            "<!-- TODO(#5): update docs -->",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        assert!(!text.contains("reference(s) found"), "{text}");
+    }
+
+    #[test]
+    fn self_reference_output_shows_the_matched_line() {
+        let reference = TodoReference::new(
+            TodoReferenceKind::GitHubPr {
+                repo: "rigetti/proj".to_string(),
+                number: 12,
+            },
+            "// TODO(rigetti/proj#12): remove after merge",
+            "src/main.rs",
+            3,
+            "rigetti/proj#12",
+            None,
+        );
+        let text = text_output(&[ChangeRequestItem::SelfReference {
+            references: vec![reference],
+        }]);
+
+        assert!(
+            text.contains("// TODO(rigetti/proj#12): remove after merge"),
+            "{text}"
+        );
     }
 
     #[test]
