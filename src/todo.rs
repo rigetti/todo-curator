@@ -396,8 +396,8 @@ fn gitlab_issue_short_form(project: &str, number: u32) -> String {
 fn ambiguous_issue_or_pr_pattern() -> Pattern {
     (
         Regex::new(r"^#(\d+)$").unwrap(),
-        Box::new(|caps: &regex::Captures<'_>| {
-            let number = caps.get(1)?.as_str().parse::<u32>().ok()?;
+        Box::new(|captures: &regex::Captures<'_>| {
+            let number = captures.get(1)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
                 kind: TodoReferenceKind::AmbiguousIssueOrPr {
                     project: None,
@@ -513,6 +513,9 @@ fn project_issue_rendered_pattern() -> Pattern {
             }
             let number = caps.get(2)?.as_str().parse::<u32>().ok()?;
             Some(ParsedReference {
+                // GitHub projects are always two-segment paths,
+                // but GitLab projects can have an arbitrary number of subgroups,
+                // so a path that is exactly two segments is ambiguous.
                 kind: if project.split('/').count() == 2 {
                     TodoReferenceKind::AmbiguousIssueOrPr {
                         project: Some(project),
