@@ -91,7 +91,7 @@ enum Commands {
 
     #[command(
         name = "check-change-request-closes",
-        aliases = ["check-mr-todos", "check-pr-todos"],
+        aliases = ["check-mr-todos", "check-pr-todos", "check-closed-by"],
         about = "Check for TODO comments that should be removed when current MR closes"
     )]
     CheckChangeRequestCloses {
