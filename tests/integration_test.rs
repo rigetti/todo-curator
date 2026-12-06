@@ -647,6 +647,40 @@ fn test_lint_exclude_file_regexes() {
 }
 
 #[test_log::test]
+fn test_independent_exclude_file_regexes() {
+    let temp_dir = std::env::temp_dir().join(format!(
+        "todo_curator_independent_exclusions_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&temp_dir);
+    fs::create_dir_all(&temp_dir).unwrap();
+    for name in ["A.rs", "B.rs", "b.rs", "keep.rs"] {
+        fs::write(temp_dir.join(name), "// FIXME\n").unwrap();
+    }
+
+    let extractor = TodoExtractor::with_exclude_file_regexes(&[
+        r"(?i)^(?P<file>a\.rs)$",
+        r"(?x) ^ (?P<file>B) \.rs $ # comment",
+    ])
+    .unwrap();
+    let extraction = extractor.extract_from_directory(&temp_dir).unwrap();
+    let files: std::collections::BTreeSet<_> = extraction
+        .lint_violations
+        .iter()
+        .map(|violation| {
+            PathBuf::from(&violation.file_path)
+                .strip_prefix(&temp_dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(files, ["b.rs".to_string(), "keep.rs".to_string()].into());
+    assert!(TodoExtractor::with_exclude_file_regexes(&["valid", "("]).is_err());
+    let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test_log::test]
 fn test_cli_default_and_additional_file_exclusions() {
     let temp_dir = std::env::temp_dir().join(format!(
         "todo_curator_cli_exclusions_{}",

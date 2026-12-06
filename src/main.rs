@@ -7,12 +7,11 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
-use todo_curator::search::{search_refs, Context};
+use todo_curator::search::{search_refs_with_exclude_file_regexes, Context};
 use todo_curator::todo::{TodoExtractor, TodoReference, TodoReferenceKind};
 use todo_curator::{
-    check_closed_from_extraction, check_closed_references, check_invalid,
-    check_invalid_from_extraction, checker::ProjectDetection, checker::StatusChecker,
-    extract_todos, CheckOutput,
+    check_closed_from_extraction, check_invalid_from_extraction, checker::ProjectDetection,
+    checker::StatusChecker, CheckOutput,
 };
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::EnvFilter;
@@ -26,13 +25,15 @@ enum OutputFormat {
 const DEFAULT_EXCLUDE_FILE_REGEX: &str =
     r"\.lock$|^(relint.*\.ya?ml|mermaid.*\.js)$|(^|/)CHANGELOG\.md$";
 
-fn effective_exclude_file_regex(custom: Option<&str>, defaults: bool) -> String {
-    match (defaults, custom.filter(|regex| !regex.trim().is_empty())) {
-        (true, Some(regex)) => format!("{DEFAULT_EXCLUDE_FILE_REGEX}|{regex}"),
-        (true, None) => DEFAULT_EXCLUDE_FILE_REGEX.to_string(),
-        (false, Some(regex)) => regex.to_string(),
-        (false, None) => String::new(),
+fn effective_exclude_file_regexes(custom: Option<&str>, defaults: bool) -> Vec<&str> {
+    let mut patterns = Vec::new();
+    if defaults {
+        patterns.push(DEFAULT_EXCLUDE_FILE_REGEX);
     }
+    if let Some(custom) = custom {
+        patterns.push(custom);
+    }
+    patterns
 }
 
 #[derive(Parser)]
@@ -287,9 +288,11 @@ async fn main() -> Result<()> {
                 before: before_context.or(context).unwrap_or(0),
                 after: after_context.or(context).unwrap_or(0),
             };
-            let exclude_file_regex =
-                effective_exclude_file_regex(exclude_file_regex.as_deref(), exclude_file_defaults);
-            run_search_ref(&path, &references, &exclude_file_regex, context);
+            let exclude_file_regexes = effective_exclude_file_regexes(
+                exclude_file_regex.as_deref(),
+                exclude_file_defaults,
+            );
+            run_search_ref(&path, &references, &exclude_file_regexes, context);
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -358,15 +361,15 @@ fn run_expand_refs(path: &std::path::Path, references: &[String]) {
 fn run_search_ref(
     path: &std::path::Path,
     references: &[String],
-    exclude_file_regex: &str,
+    exclude_file_regexes: &[&str],
     context: Context,
 ) -> ! {
     let project_detection = StatusChecker::detect_project(path);
-    let result = match search_refs(
+    let result = match search_refs_with_exclude_file_regexes(
         path,
         references,
         &project_detection,
-        exclude_file_regex,
+        exclude_file_regexes,
         context,
     ) {
         Ok(result) => result,
@@ -398,36 +401,35 @@ async fn authenticated_checker() -> Result<StatusChecker> {
 
 async fn run_check_closed(args: Args, project_detection: &ProjectDetection) -> Result<()> {
     let checker = authenticated_checker().await?;
-    let exclude_file_regex = effective_exclude_file_regex(
+    let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
     );
-    let result = check_closed_references(
-        args.path.clone(),
-        project_detection,
-        &checker,
-        &exclude_file_regex,
-    )
-    .await?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+        .extract_from_directory(&args.path)?;
+    let result = check_closed_from_extraction(&extraction, project_detection, &checker).await?;
     output_and_exit(&result, args.format, args.output)
 }
 
 fn run_check_invalid(args: Args, project_detection: &ProjectDetection) -> Result<()> {
-    let exclude_file_regex = effective_exclude_file_regex(
+    let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
     );
-    let result = check_invalid(&args.path, project_detection, &exclude_file_regex)?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+        .extract_from_directory(&args.path)?;
+    let result = check_invalid_from_extraction(&extraction, project_detection)?;
     output_and_exit(&result, args.format, args.output)
 }
 
 async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Result<()> {
     let checker = authenticated_checker().await?;
-    let exclude_file_regex = effective_exclude_file_regex(
+    let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
     );
-    let extraction = extract_todos(&args.path, &exclude_file_regex)?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+        .extract_from_directory(&args.path)?;
     let mut closed_result =
         check_closed_from_extraction(&extraction, project_detection, &checker).await?;
     let invalid_result = check_invalid_from_extraction(&extraction, project_detection)?;
@@ -463,11 +465,12 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
 
 async fn run_check_mr_todos(args: Args, project_detection: &ProjectDetection) -> Result<()> {
     let checker = authenticated_checker().await?;
-    let exclude_file_regex = effective_exclude_file_regex(
+    let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
     );
-    let extraction = extract_todos(&args.path, &exclude_file_regex)?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+        .extract_from_directory(&args.path)?;
     check_mr_todos(
         &extraction.references,
         args.format,

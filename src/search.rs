@@ -41,7 +41,28 @@ pub fn search_refs(
     exclude_file_regex: &str,
     context: Context,
 ) -> Result<SearchResult> {
-    let extractor = TodoExtractor::with_exclude_file_regex(exclude_file_regex)?;
+    search_refs_with_exclude_file_regexes(
+        path,
+        queries,
+        project_detection,
+        &[exclude_file_regex],
+        context,
+    )
+}
+
+/// Finds references while excluding files matching any of the supplied regexes.
+///
+/// # Errors
+///
+/// Fails if an exclusion regex is invalid or the tree cannot be walked.
+pub fn search_refs_with_exclude_file_regexes(
+    path: &Path,
+    queries: &[String],
+    project_detection: &ProjectDetection,
+    exclude_file_regexes: &[&str],
+    context: Context,
+) -> Result<SearchResult> {
+    let extractor = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)?;
 
     let mut wanted: HashSet<TodoReferenceKind> = HashSet::new();
     let mut unresolved = Vec::new();
