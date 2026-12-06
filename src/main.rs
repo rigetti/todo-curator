@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -25,15 +26,17 @@ enum OutputFormat {
 const DEFAULT_EXCLUDE_FILE_REGEX: &str =
     r"\.lock$|^(relint.*\.ya?ml|mermaid.*\.js)$|(^|/)CHANGELOG\.md$";
 
-fn effective_exclude_file_regexes(custom: Option<&str>, defaults: bool) -> Vec<&str> {
+fn effective_exclude_file_regexes(custom: Option<&str>, defaults: bool) -> Result<Vec<Regex>> {
     let mut patterns = Vec::new();
     if defaults {
-        patterns.push(DEFAULT_EXCLUDE_FILE_REGEX);
+        patterns.push(Regex::new(DEFAULT_EXCLUDE_FILE_REGEX)?);
     }
-    if let Some(custom) = custom {
-        patterns.push(custom);
+    if let Some(custom) = custom.filter(|pattern| !pattern.trim().is_empty()) {
+        patterns.push(Regex::new(custom).map_err(|error| {
+            anyhow::anyhow!("Invalid --exclude-file-regex value '{custom}': {error}")
+        })?);
     }
-    patterns
+    Ok(patterns)
 }
 
 #[derive(Parser)]
@@ -288,11 +291,13 @@ async fn main() -> Result<()> {
                 before: before_context.or(context).unwrap_or(0),
                 after: after_context.or(context).unwrap_or(0),
             };
-            let exclude_file_regexes = effective_exclude_file_regexes(
+            run_search_ref(
+                &path,
+                &references,
                 exclude_file_regex.as_deref(),
                 exclude_file_defaults,
+                context,
             );
-            run_search_ref(&path, &references, &exclude_file_regexes, context);
             return Ok(());
         }
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
@@ -361,17 +366,21 @@ fn run_expand_refs(path: &std::path::Path, references: &[String]) {
 fn run_search_ref(
     path: &std::path::Path,
     references: &[String],
-    exclude_file_regexes: &[&str],
+    exclude_file_regex: Option<&str>,
+    exclude_file_defaults: bool,
     context: Context,
 ) -> ! {
     let project_detection = StatusChecker::detect_project(path);
-    let result = match search_refs_with_exclude_file_regexes(
-        path,
-        references,
-        &project_detection,
-        exclude_file_regexes,
-        context,
-    ) {
+    let result = match effective_exclude_file_regexes(exclude_file_regex, exclude_file_defaults)
+        .and_then(|exclude_file_regexes| {
+            search_refs_with_exclude_file_regexes(
+                path,
+                references,
+                &project_detection,
+                exclude_file_regexes,
+                context,
+            )
+        }) {
         Ok(result) => result,
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -404,8 +413,8 @@ async fn run_check_closed(args: Args, project_detection: &ProjectDetection) -> R
     let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
-    );
-    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+    )?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
         .extract_from_directory(&args.path)?;
     let result = check_closed_from_extraction(&extraction, project_detection, &checker).await?;
     output_and_exit(&result, args.format, args.output)
@@ -415,8 +424,8 @@ fn run_check_invalid(args: Args, project_detection: &ProjectDetection) -> Result
     let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
-    );
-    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+    )?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
         .extract_from_directory(&args.path)?;
     let result = check_invalid_from_extraction(&extraction, project_detection)?;
     output_and_exit(&result, args.format, args.output)
@@ -427,8 +436,8 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
     let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
-    );
-    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+    )?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
         .extract_from_directory(&args.path)?;
     let mut closed_result =
         check_closed_from_extraction(&extraction, project_detection, &checker).await?;
@@ -468,8 +477,8 @@ async fn run_check_mr_todos(args: Args, project_detection: &ProjectDetection) ->
     let exclude_file_regexes = effective_exclude_file_regexes(
         args.exclude_file_regex.as_deref(),
         args.exclude_file_defaults,
-    );
-    let extraction = TodoExtractor::with_exclude_file_regexes(&exclude_file_regexes)?
+    )?;
+    let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
         .extract_from_directory(&args.path)?;
     check_mr_todos(
         &extraction.references,
@@ -922,6 +931,24 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
     use std::ffi::OsString;
+
+    #[test]
+    fn effective_exclusions_compile_separately_and_validate_custom_regex() {
+        let patterns = effective_exclude_file_regexes(Some(r"(?i)^custom\.rs$"), true).unwrap();
+        assert_eq!(patterns.len(), 2);
+        assert!(patterns[0].is_match("nested/CHANGELOG.md"));
+        assert!(!patterns[0].is_match("changelog.md"));
+        assert!(patterns[1].is_match("CUSTOM.rs"));
+        assert!(effective_exclude_file_regexes(Some("  "), false)
+            .unwrap()
+            .is_empty());
+        for defaults in [true, false] {
+            let error = effective_exclude_file_regexes(Some("("), defaults).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Invalid --exclude-file-regex value '('"));
+        }
+    }
 
     #[test]
     fn default_log_level_is_info_when_ci_is_set() {

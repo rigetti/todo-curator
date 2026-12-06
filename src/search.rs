@@ -1,6 +1,7 @@
 //! Searching a source tree for `TODO` lines that reference given items.
 
 use anyhow::Result;
+use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -41,29 +42,33 @@ pub fn search_refs(
     exclude_file_regex: &str,
     context: Context,
 ) -> Result<SearchResult> {
-    search_refs_with_exclude_file_regexes(
-        path,
-        queries,
-        project_detection,
-        &[exclude_file_regex],
-        context,
-    )
+    let extractor = TodoExtractor::with_exclude_file_regex(exclude_file_regex)?;
+    search_refs_with_extractor(path, queries, project_detection, &extractor, context)
 }
 
 /// Finds references while excluding files matching any of the supplied regexes.
 ///
 /// # Errors
 ///
-/// Fails if an exclusion regex is invalid or the tree cannot be walked.
+/// Fails if the tree cannot be walked.
 pub fn search_refs_with_exclude_file_regexes(
     path: &Path,
     queries: &[String],
     project_detection: &ProjectDetection,
-    exclude_file_regexes: &[&str],
+    exclude_file_regexes: Vec<Regex>,
     context: Context,
 ) -> Result<SearchResult> {
-    let extractor = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)?;
+    let extractor = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes);
+    search_refs_with_extractor(path, queries, project_detection, &extractor, context)
+}
 
+fn search_refs_with_extractor(
+    path: &Path,
+    queries: &[String],
+    project_detection: &ProjectDetection,
+    extractor: &TodoExtractor,
+    context: Context,
+) -> Result<SearchResult> {
     let mut wanted: HashSet<TodoReferenceKind> = HashSet::new();
     let mut unresolved = Vec::new();
     for query in queries {

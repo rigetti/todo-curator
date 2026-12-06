@@ -773,15 +773,17 @@ impl TodoExtractor {
     }
 
     pub fn with_exclude_file_regex(exclude_file_regex: &str) -> anyhow::Result<Self> {
-        Self::with_exclude_file_regexes(&[exclude_file_regex])
+        let exclude_file_regexes = if exclude_file_regex.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![Regex::new(exclude_file_regex)?]
+        };
+        Ok(Self::with_exclude_file_regexes(exclude_file_regexes))
     }
 
-    /// Exclude files matching any non-empty regex, independently of the others.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if any exclusion regex is invalid.
-    pub fn with_exclude_file_regexes(exclude_file_regexes: &[&str]) -> anyhow::Result<Self> {
+    /// Exclude files matching any of the compiled regexes, independently of the others.
+    #[must_use]
+    pub fn with_exclude_file_regexes(exclude_file_regexes: Vec<Regex>) -> Self {
         // Extract TODO reference candidates in two forms:
         // 1) TODO <single-ref>:
         // 2) TODO(<multiple-refs>) or TODO (<multiple-refs>)
@@ -832,21 +834,11 @@ impl TodoExtractor {
         ];
         patterns.extend(gitlab_host_shorthand_patterns());
 
-        let exclude_file_regexes = exclude_file_regexes
-            .iter()
-            .filter(|pattern| !pattern.trim().is_empty())
-            .map(|pattern| {
-                Regex::new(pattern).map_err(|e| {
-                    anyhow::anyhow!("Invalid --exclude-file-regex value '{pattern}': {e}")
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-
-        Ok(Self {
+        Self {
             todo_ref_pattern,
             patterns,
             exclude_file_regexes,
-        })
+        }
     }
 
     /// Simplifies each reference token (such as a URL) outside of any source file.

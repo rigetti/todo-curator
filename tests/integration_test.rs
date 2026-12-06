@@ -658,11 +658,10 @@ fn test_independent_exclude_file_regexes() {
         fs::write(temp_dir.join(name), "// FIXME\n").unwrap();
     }
 
-    let extractor = TodoExtractor::with_exclude_file_regexes(&[
-        r"(?i)^(?P<file>a\.rs)$",
-        r"(?x) ^ (?P<file>B) \.rs $ # comment",
-    ])
-    .unwrap();
+    let extractor = TodoExtractor::with_exclude_file_regexes(vec![
+        regex::Regex::new(r"(?i)^(?P<file>a\.rs)$").unwrap(),
+        regex::Regex::new(r"(?x) ^ (?P<file>B) \.rs $ # comment").unwrap(),
+    ]);
     let extraction = extractor.extract_from_directory(&temp_dir).unwrap();
     let files: std::collections::BTreeSet<_> = extraction
         .lint_violations
@@ -676,7 +675,7 @@ fn test_independent_exclude_file_regexes() {
         })
         .collect();
     assert_eq!(files, ["b.rs".to_string(), "keep.rs".to_string()].into());
-    assert!(TodoExtractor::with_exclude_file_regexes(&["valid", "("]).is_err());
+    assert!(TodoExtractor::with_exclude_file_regex("(").is_err());
     let _ = fs::remove_dir_all(&temp_dir);
 }
 
@@ -793,6 +792,21 @@ fn test_cli_default_and_additional_file_exclusions() {
         names(&included)
     );
     let _ = fs::remove_dir_all(&temp_dir);
+}
+
+#[test_log::test]
+fn test_check_invalid_rejects_invalid_exclusion_regex() {
+    for defaults in ["true", "false"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_todo-curator"))
+            .arg("check-invalid")
+            .args(["--exclude-file-defaults", defaults])
+            .env("TODO_CURATOR_EXCLUDE_FILE_REGEX", "(")
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("Invalid --exclude-file-regex value '('"));
+    }
 }
 
 /// Test that duplicate walk entries (e.g. .gitlab-ci.yml) do not duplicate violations.
