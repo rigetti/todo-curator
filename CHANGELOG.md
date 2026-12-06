@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.25](https://github.com/rigetti/todo-curator/compare/v0.1.24...v0.1.25) - 2026-12-06
+
+### Added
+
+- add default file exclusions and make custom regex additive ([#91](https://github.com/rigetti/todo-curator/pull/91))
+- check issues closed by the current GitHub PR ([#82](https://github.com/rigetti/todo-curator/pull/82))
+
+### Fixed
+
+- fail when the current merge or pull request cannot be determined; handle multiple change-requests closing different issues ([#86](https://github.com/rigetti/todo-curator/pull/86))
+
 ## [0.1.24](https://github.com/rigetti/todo-curator/compare/v0.1.23...v0.1.24) - 2026-12-05
 
 ### Added
