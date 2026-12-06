@@ -115,7 +115,7 @@ releases with [ubi](https://github.com/houseabsolute/ubi) and runs a check:
     github-token: ${{ secrets.GITHUB_TOKEN }}
     gitlab-token: ${{ secrets.MY_GITLAB_TOKEN }}  # only for GitLab references
     command: check-all        # or check-closed / check-invalid /
-                              # check-mr-todos / validate-auth
+                              # check-change-request-closes / validate-auth
     args: --format json       # optional
     path: .                   # optional
     exclude-file-regex: ""    # optional; a single regex, not a list

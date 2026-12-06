@@ -1170,7 +1170,7 @@ fn test_usage_spec_flag_prints_spec() {
         "check-closed",
         "check-invalid",
         "check-all",
-        "check-mr-todos",
+        "check-change-request-closes",
         "validate-auth",
     ] {
         assert!(

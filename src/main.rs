@@ -90,10 +90,11 @@ enum Commands {
     },
 
     #[command(
-        alias = "check-pr-todos",
+        name = "check-change-request-closes",
+        aliases = ["check-mr-todos", "check-pr-todos"],
         about = "Check for TODO comments that should be removed when current MR closes"
     )]
-    CheckMrTodos {
+    CheckChangeRequestCloses {
         #[command(flatten)]
         args: Args,
     },
@@ -272,7 +273,7 @@ async fn main() -> Result<()> {
         Commands::CheckClosed { args } => (CheckKind::Closed, args),
         Commands::CheckInvalid { args } => (CheckKind::Invalid, args),
         Commands::CheckAll { args } => (CheckKind::All, args),
-        Commands::CheckMrTodos { args } => (CheckKind::MrTodos, args),
+        Commands::CheckChangeRequestCloses { args } => (CheckKind::MrTodos, args),
     };
 
     let project_detection = StatusChecker::detect_project(&args.path);
