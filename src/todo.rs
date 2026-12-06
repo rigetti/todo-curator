@@ -411,10 +411,10 @@ fn ambiguous_issue_or_pr_pattern() -> Pattern {
 
 fn gitlab_group_work_item_url_pattern() -> Pattern {
     // GitLab group-level work items with optional schema:
-    // https://gitlab.com/groups/group/.../path/-/work_items/123
-    // gitlab.com/groups/group/.../path/-/work_items/123
+    // https://gitlab.com/groups/groupname/.../path/-/work_items/123
+    // gitlab.com/groups/groupname/.../path/-/work_items/123
     // NOTE: must come BEFORE the project issue pattern, which would otherwise
-    // read `groups/<group>` as a project path.
+    // read `groups/<groupname>` as a project path.
     (
         Regex::new(r"^(?:https?://)?gitlab\.com/groups/([^/]+(?:/[^/]+)*?)/-/work_items/(\d+)$")
             .unwrap(),
@@ -437,10 +437,10 @@ fn gitlab_group_work_item_url_pattern() -> Pattern {
 
 fn gitlab_issue_url_pattern() -> Pattern {
     // GitLab issues/work items with optional schema:
-    // https://gitlab.com/group/.../repo/-/issues/123
-    // gitlab.com/group/.../repo/-/issues/123
-    // https://gitlab.com/group/.../repo/-/work_items/123
-    // gitlab.com/group/.../repo/-/work_items/123
+    // https://gitlab.com/groupname/.../repo/-/issues/123
+    // gitlab.com/groupname/.../repo/-/issues/123
+    // https://gitlab.com/groupname/.../repo/-/work_items/123
+    // gitlab.com/groupname/.../repo/-/work_items/123
     (
         Regex::new(
             r"^(?:https?://)?gitlab\.com/([^/]+(?:/[^/]+)*?)/-/(?:issues|work_items)/(\d+)$",
@@ -531,8 +531,8 @@ fn project_issue_rendered_pattern() -> Pattern {
 }
 
 fn gitlab_group_work_item_rendered_pattern() -> Pattern {
-    // GitLab group-level work items in rendered format: group#123
-    // Only a single path segment; `group/repo#123` is a project issue (above).
+    // GitLab group-level work items in rendered format: groupname#123
+    // Only a single path segment; `groupname/repo#123` is a project issue (above).
     (
         Regex::new(&format!(r"^({PATH_SEGMENT})#(\d+)$")).unwrap(),
         Box::new(|caps: &regex::Captures<'_>| {
@@ -568,8 +568,8 @@ fn local_gitlab_mr_pattern() -> Pattern {
 
 fn gitlab_mr_url_pattern() -> Pattern {
     // GitLab MRs with optional schema:
-    // https://gitlab.com/group/.../repo/-/merge_requests/123
-    // gitlab.com/group/.../repo/-/merge_requests/123
+    // https://gitlab.com/groupname/.../repo/-/merge_requests/123
+    // gitlab.com/groupname/.../repo/-/merge_requests/123
     (
         Regex::new(r"^(?:https?://)?gitlab\.com/([^/]+(?:/[^/]+)*?)/-/merge_requests/(\d+)$")
             .unwrap(),
@@ -588,7 +588,7 @@ fn gitlab_mr_url_pattern() -> Pattern {
 }
 
 fn gitlab_mr_rendered_pattern() -> Pattern {
-    // GitLab MRs in rendered format: group/subgroup/repo!123
+    // GitLab MRs in rendered format: groupname/subgroup/repo!123
     (
         nested_path_regex("", "!"),
         Box::new(|caps: &regex::Captures<'_>| {
@@ -661,8 +661,8 @@ fn local_gitlab_epic_pattern() -> Pattern {
 
 fn gitlab_epic_url_pattern() -> Pattern {
     // GitLab epics with optional schema:
-    // https://gitlab.com/groups/group/.../path/-/epics/123
-    // gitlab.com/groups/group/.../path/-/epics/123
+    // https://gitlab.com/groups/groupname/.../path/-/epics/123
+    // gitlab.com/groups/groupname/.../path/-/epics/123
     (
         Regex::new(r"^(?:https?://)?gitlab\.com/groups/([^/]+(?:/[^/]+)*?)/-/epics/(\d+)$")
             .unwrap(),
@@ -681,7 +681,7 @@ fn gitlab_epic_url_pattern() -> Pattern {
 }
 
 fn gitlab_epic_rendered_pattern() -> Pattern {
-    // GitLab epics in rendered format: group/subgroup/path&123
+    // GitLab epics in rendered format: groupname/subgroup/path&123
     (
         nested_path_regex("", "&"),
         Box::new(|caps: &regex::Captures<'_>| {
@@ -702,7 +702,7 @@ fn gitlab_epic_rendered_pattern() -> Pattern {
 }
 
 fn gitlab_host_shorthand_patterns() -> Vec<Pattern> {
-    // Host-prefixed shorthand, no schema: gitlab.com/group/repo#123, !123, and group/subgroup&123
+    // Host-prefixed shorthand, no schema: gitlab.com/groupname/repo#123, !123, and groupname/subgroup&123
     let issue: Pattern = (
         nested_path_regex(r"gitlab\.com/", "#"),
         Box::new(|caps: &regex::Captures<'_>| {
