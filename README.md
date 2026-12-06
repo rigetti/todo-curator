@@ -40,11 +40,13 @@ In each pattern, `#ref` must be a valid reference (see supported formats below).
 
 ### GitHub and GitLab
 
+These are shortened formats that have the same format for multiple forges.
+These forms use the detected forge.
+Use `github.com/owner/repo#123` or `gitlab.com/groupname/project#123` to specify a forge explicitly.
+Without a detected forge, such references are ambiguous and cannot be resolved.
+
 - issue (or GitHub pull request) in the current repository: `#123`
 - issue (or GitHub pull request) in another repository: `owner/repo#123`
-  - These forms use the detected forge. Use `github.com/owner/repo#123` or
-    `gitlab.com/groupname/project#123` to specify a forge explicitly.
-  - Without a detected forge, ambiguous references cannot be resolved.
 
 ### GitLab only
 
