@@ -226,6 +226,12 @@ impl StatusChecker {
             return ProjectDetection::GitLab(Self::normalize_project_path(&ci_project_path));
         }
 
+        // GitHub Actions exposes the exact repository even when the checked-out
+        // origin remote belongs to a fork.
+        if let Some(github_repository) = Self::env_var("GITHUB_REPOSITORY") {
+            return ProjectDetection::GitHub(Self::normalize_project_path(&github_repository));
+        }
+
         // Try to discover git repository
         let repo = match gix::discover(path) {
             Ok(repo) => repo,
@@ -473,6 +479,22 @@ impl StatusChecker {
         reference: &TodoReference,
     ) -> Result<Option<ClosedReference>> {
         match &reference.kind {
+            TodoReferenceKind::AmbiguousIssueOrPr { project, number } => match default_project {
+                ProjectDetection::GitHub(_) => {
+                    self.check_github_issue(default_project, reference, project.as_deref(), *number)
+                        .await
+                }
+                ProjectDetection::GitLab(_) => {
+                    self.check_gitlab_issue(default_project, reference, project.as_deref(), *number)
+                        .await
+                }
+                ProjectDetection::None => {
+                    anyhow::bail!(
+                        "Cannot resolve {} without a detected forge",
+                        reference.display()
+                    )
+                }
+            },
             TodoReferenceKind::GitLabIssue {
                 project, number, ..
             } => {
@@ -932,7 +954,15 @@ impl StatusChecker {
     /// Number of the pull request that triggered the current GitHub Actions run, if any.
     #[must_use]
     pub fn current_github_pr_number() -> Option<u32> {
-        Self::parse_github_pr_ref(&Self::env_var("GITHUB_REF")?)
+        if let Some(github_ref) = Self::env_var("GITHUB_REF") {
+            if let Some(number) = Self::parse_github_pr_ref(&github_ref) {
+                return Some(number);
+            }
+        }
+
+        let event_path = Self::env_var("GITHUB_EVENT_PATH")?;
+        let event = std::fs::read_to_string(event_path).ok()?;
+        Self::parse_github_event_payload(&event)
     }
 
     fn parse_github_pr_ref(github_ref: &str) -> Option<u32> {
@@ -941,6 +971,15 @@ impl StatusChecker {
             .split('/')
             .next()?
             .parse()
+            .ok()
+    }
+
+    fn parse_github_event_payload(event: &str) -> Option<u32> {
+        let payload: serde_json::Value = serde_json::from_str(event).ok()?;
+        payload
+            .pointer("/pull_request/number")?
+            .as_u64()?
+            .try_into()
             .ok()
     }
 
@@ -1179,6 +1218,47 @@ mod tests {
             Some(12)
         );
         assert_eq!(StatusChecker::parse_github_pr_ref("refs/heads/main"), None);
+    }
+
+    #[test]
+    fn parses_pr_number_from_github_event_payload() {
+        assert_eq!(
+            StatusChecker::parse_github_event_payload(r#"{"pull_request":{"number":72}}"#),
+            Some(72)
+        );
+        assert_eq!(
+            StatusChecker::parse_github_event_payload(r#"{"number":72}"#),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn ambiguous_reference_without_detected_forge_is_reported() {
+        let checker = StatusChecker {
+            github_client: None,
+            gitlab_client: None,
+            github_token_present: false,
+            gitlab_token_present: false,
+        };
+        let reference = TodoReference::new(
+            TodoReferenceKind::AmbiguousIssueOrPr {
+                project: Some("owner/repo".into()),
+                number: 7,
+            },
+            "// TODO owner/repo#7: test",
+            "test.rs",
+            1,
+            "owner/repo#7",
+            None,
+        );
+        let result = checker
+            .check_references(&ProjectDetection::None, &[reference])
+            .await
+            .unwrap();
+        assert_eq!(result.not_found.len(), 1);
+        assert!(result.not_found[0]
+            .error
+            .contains("without a detected forge"));
     }
 
     #[test]
