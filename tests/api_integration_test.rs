@@ -775,3 +775,45 @@ async fn test_github_pr_closing_issues() {
     assert_eq!(pr.iid, 72);
     assert_eq!(pr.closing_issues, vec![1]);
 }
+
+/// Draft PR #72 is permanently open and has head branch `test-fixture-closes-issue-1`.
+#[tokio::test]
+#[cfg(feature = "test-integration-github")]
+async fn test_github_pr_found_by_head_branch() {
+    let _gh_token = std::env::var("GITHUB_TOKEN").expect("GITHUB_TOKEN must be set for this test");
+
+    let checker = StatusChecker::new()
+        .await
+        .expect("Failed to initialize status checker");
+    let numbers = checker
+        .find_github_pr_numbers_for_branch("rigetti/todo-curator", "test-fixture-closes-issue-1")
+        .await
+        .expect("Failed to query GitHub, or no open PR has that head branch");
+    assert_eq!(numbers, vec![72]);
+
+    let pr = checker
+        .get_github_pr("rigetti/todo-curator", numbers[0])
+        .await
+        .expect("Failed to query GitHub");
+    assert_eq!(pr.closing_issues, vec![1]);
+}
+
+/// A branch with no open PR is an error that names the branch.
+#[tokio::test]
+#[cfg(feature = "test-integration-github")]
+async fn test_github_pr_lookup_by_head_branch_fails_without_an_open_pr() {
+    let _gh_token = std::env::var("GITHUB_TOKEN").expect("GITHUB_TOKEN must be set for this test");
+
+    let checker = StatusChecker::new()
+        .await
+        .expect("Failed to initialize status checker");
+    let error = checker
+        .find_github_pr_numbers_for_branch("rigetti/todo-curator", "no-such-branch-for-tests")
+        .await
+        .expect_err("No open PR should have this head branch")
+        .to_string();
+    assert!(
+        error.contains("no open pull request") && error.contains("no-such-branch-for-tests"),
+        "{error}"
+    );
+}

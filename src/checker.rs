@@ -1100,7 +1100,10 @@ impl StatusChecker {
         Ok(prs)
     }
 
-    async fn find_github_pr_numbers_for_branch(
+    /// Numbers of the open pull requests in `repo` whose head branch is `branch`, also in `repo`.
+    ///
+    /// Fails if there are none.
+    pub async fn find_github_pr_numbers_for_branch(
         &self,
         repo: &str,
         branch: &str,
