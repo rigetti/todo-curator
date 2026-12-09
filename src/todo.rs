@@ -1,6 +1,6 @@
 use grep_regex::RegexMatcher;
 use grep_searcher::sinks::UTF8;
-use grep_searcher::Searcher;
+use grep_searcher::{BinaryDetection, SearcherBuilder};
 use ignore::{DirEntry, WalkBuilder};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1025,7 +1025,9 @@ impl TodoExtractor {
             let file_path_str = path.to_string_lossy().to_string();
 
             // Use grep-searcher to efficiently search the file
-            let mut searcher = Searcher::new();
+            let mut searcher = SearcherBuilder::new()
+                .binary_detection(BinaryDetection::quit(b'\0'))
+                .build();
             let result = searcher.search_path(
                 &matcher,
                 path,
