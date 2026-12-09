@@ -21,7 +21,7 @@ permissions:
 jobs:
   build:
     # TODO(github.com/rigetti/qcs-gha-infrastructure#21): use a version-tag once a new one has been created
-    uses: rigetti/qcs-gha-infrastructure/.github/workflows/rust-cli-build.yml@d52af5c69384c2fab0bc55abe97e214d44d88604
+    uses: rigetti/qcs-gha-infrastructure/.github/workflows/rust-cli-build.yml@0f5ee803ca52d648fd067ab7d28b3bf098ac06d3
     with:
       bin: todo-curator
       ref: refs/tags/${{ inputs.tag }}
