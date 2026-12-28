@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.26](https://github.com/rigetti/todo-curator/compare/v0.1.25...v0.1.26) - 2026-12-28
+
+### Added
+
+- add -./--hidden to search hidden files ([#107](https://github.com/rigetti/todo-curator/pull/107))
+
+### Fixed
+
+- silently skip binary files during search ([#97](https://github.com/rigetti/todo-curator/pull/97))
+
+### Other
+
+- *(deps)* bump taiki-e/install-action from 2.91.3 to 2.91.7 ([#105](https://github.com/rigetti/todo-curator/pull/105))
+- *(deps)* bump taiki-e/install-action from 2.90.19 to 2.91.3 ([#102](https://github.com/rigetti/todo-curator/pull/102))
+- *(deps)* bump the rigetti group with 2 updates ([#101](https://github.com/rigetti/todo-curator/pull/101))
+- *(deps)* bump taiki-e/install-action from 2.90.12 to 2.90.19 ([#100](https://github.com/rigetti/todo-curator/pull/100))
+- *(deps)* bump release-plz/action from 0.5.148 to 0.5.149 ([#99](https://github.com/rigetti/todo-curator/pull/99))
+- *(deps)* bump the rigetti group with 2 updates ([#98](https://github.com/rigetti/todo-curator/pull/98))
+- remove vestigial bit of autoauth script ([#95](https://github.com/rigetti/todo-curator/pull/95))
+
 ## [0.1.25](https://github.com/rigetti/todo-curator/compare/v0.1.24...v0.1.25) - 2026-12-06
 
 ### Added

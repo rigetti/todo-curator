@@ -71,8 +71,12 @@ runs:
         [[ -z "${GITHUB_TOKEN:-}" ]] && unset GITHUB_TOKEN
         export TARGET="${RUNNER_TEMP}/ubi/bin"
         mkdir -p "${TARGET}"
-        curl --silent --location \
-          https://raw.githubusercontent.com/houseabsolute/ubi/master/bootstrap/bootstrap-ubi.sh | sh
+        bootstrap="$(mktemp "${RUNNER_TEMP}/bootstrap-ubi.XXXXXX")"
+        trap 'rm -f "${bootstrap}"' EXIT
+        curl --fail --silent --show-error --location --retry 5 --retry-delay 2 \
+          --output "${bootstrap}" \
+          https://raw.githubusercontent.com/houseabsolute/ubi/master/bootstrap/bootstrap-ubi.sh
+        sh "${bootstrap}"
         echo "${TARGET}" >> "${GITHUB_PATH}"
 
     - name: Install todo-curator
