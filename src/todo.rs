@@ -12,9 +12,17 @@ use crate::{checker::ProjectDetection, ReferenceWarning};
 
 /// Walk source files in a directory, respecting `.gitignore` and standard filters.
 /// Yields only regular files (skips directories, symlinks, errors).
-fn walk_source_files(dir: &Path) -> impl Iterator<Item = DirEntry> {
+///
+/// With `include_hidden`, hidden files and directories are walked too,
+/// except for the VCS internals in `.git` and `.jj`.
+fn walk_source_files(dir: &Path, include_hidden: bool) -> impl Iterator<Item = DirEntry> {
     let mut builder = WalkBuilder::new(dir);
-    builder.standard_filters(true);
+    builder.standard_filters(true).hidden(!include_hidden);
+    if include_hidden {
+        builder.filter_entry(|entry| {
+            entry.depth() == 0 || !matches!(entry.file_name().to_str(), Some(".git" | ".jj"))
+        });
+    }
     let ci_file = dir.join(".gitlab-ci.yml");
     if ci_file.exists() {
         builder.add(ci_file);
@@ -364,6 +372,7 @@ pub struct TodoExtractor {
     todo_ref_pattern: Regex,
     patterns: Vec<(Regex, ExtractorFn)>,
     exclude_file_regexes: Vec<Regex>,
+    include_hidden: bool,
 }
 
 const PATH_SEGMENT: &str = r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?";
@@ -783,6 +792,13 @@ impl TodoExtractor {
         Ok(Self::with_exclude_file_regexes(exclude_file_regexes))
     }
 
+    /// Whether to search hidden files and directories, other than `.git` and `.jj`.
+    #[must_use]
+    pub const fn include_hidden(mut self, include_hidden: bool) -> Self {
+        self.include_hidden = include_hidden;
+        self
+    }
+
     /// Exclude files matching any of the compiled regexes, independently of the others.
     #[must_use]
     pub fn with_exclude_file_regexes(exclude_file_regexes: Vec<Regex>) -> Self {
@@ -840,6 +856,7 @@ impl TodoExtractor {
             todo_ref_pattern,
             patterns,
             exclude_file_regexes,
+            include_hidden: false,
         }
     }
 
@@ -1003,7 +1020,7 @@ impl TodoExtractor {
         let todo_pattern = r"\bTODO\b|(?i:\b(?:xxx|fixme|tbd|mvp)\b)|\bTEMP(?:ORARY)?\b|(?:#|//).*(?:\btemp\b|\btodo(?:\b$|\b[^-]))";
         let matcher = RegexMatcher::new(todo_pattern)?;
 
-        for entry in walk_source_files(dir) {
+        for entry in walk_source_files(dir, self.include_hidden) {
             let path = entry.path();
             tracing::debug!("Processing file: {}", path.display());
             let relative_file_path_str = path

@@ -13,7 +13,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
-use todo_curator::search::{search_refs_with_exclude_file_regexes, Context};
+use todo_curator::search::{search_refs_with_extractor, Context};
 use todo_curator::todo::{TodoExtractor, TodoReference};
 use todo_curator::{
     check_closed_from_extraction, check_invalid_from_extraction, checker::ProjectDetection,
@@ -95,6 +95,14 @@ struct Args {
         help = "Enable default file exclusions"
     )]
     exclude_file_defaults: bool,
+
+    #[arg(
+        short = '.',
+        long,
+        env = "TODO_CURATOR_HIDDEN",
+        help = "Search hidden files and directories, except .git and .jj"
+    )]
+    hidden: bool,
 }
 
 #[derive(Subcommand)]
@@ -203,6 +211,14 @@ enum Commands {
         exclude_file_defaults: bool,
 
         #[arg(
+            short = '.',
+            long,
+            env = "TODO_CURATOR_HIDDEN",
+            help = "Search hidden files and directories, except .git and .jj"
+        )]
+        hidden: bool,
+
+        #[arg(
             short = 'A',
             long,
             value_name = "NUM",
@@ -291,6 +307,7 @@ async fn main() -> Result<()> {
             path,
             exclude_file_regex,
             exclude_file_defaults,
+            hidden,
             after_context,
             before_context,
             context,
@@ -305,6 +322,7 @@ async fn main() -> Result<()> {
                 &references,
                 &exclude_file_regex,
                 exclude_file_defaults,
+                hidden,
                 context,
             );
             return Ok(());
@@ -379,18 +397,15 @@ fn run_search_ref(
     references: &[String],
     exclude_file_regex: &[String],
     exclude_file_defaults: bool,
+    hidden: bool,
     context: Context,
 ) -> ! {
     let project_detection = StatusChecker::detect_project(path);
     let result = match effective_exclude_file_regexes(exclude_file_regex, exclude_file_defaults)
         .and_then(|exclude_file_regexes| {
-            search_refs_with_exclude_file_regexes(
-                path,
-                references,
-                &project_detection,
-                exclude_file_regexes,
-                context,
-            )
+            let extractor = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
+                .include_hidden(hidden);
+            search_refs_with_extractor(path, references, &project_detection, &extractor, context)
         }) {
         Ok(result) => result,
         Err(error) => {
@@ -424,6 +439,7 @@ async fn run_check_closed(args: Args, project_detection: &ProjectDetection) -> R
     let exclude_file_regexes =
         effective_exclude_file_regexes(&args.exclude_file_regex, args.exclude_file_defaults)?;
     let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
+        .include_hidden(args.hidden)
         .extract_from_directory(&args.path)?;
     let result = check_closed_from_extraction(&extraction, project_detection, &checker).await?;
     output_and_exit(&result, args.format, args.output)
@@ -433,6 +449,7 @@ fn run_check_invalid(args: Args, project_detection: &ProjectDetection) -> Result
     let exclude_file_regexes =
         effective_exclude_file_regexes(&args.exclude_file_regex, args.exclude_file_defaults)?;
     let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
+        .include_hidden(args.hidden)
         .extract_from_directory(&args.path)?;
     let result = check_invalid_from_extraction(&extraction, project_detection)?;
     output_and_exit(&result, args.format, args.output)
@@ -443,6 +460,7 @@ async fn run_check_all(args: Args, project_detection: &ProjectDetection) -> Resu
     let exclude_file_regexes =
         effective_exclude_file_regexes(&args.exclude_file_regex, args.exclude_file_defaults)?;
     let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
+        .include_hidden(args.hidden)
         .extract_from_directory(&args.path)?;
     let mut closed_result =
         check_closed_from_extraction(&extraction, project_detection, &checker).await?;
@@ -495,6 +513,7 @@ async fn run_check_change_request_todos(
     let exclude_file_regexes =
         effective_exclude_file_regexes(&args.exclude_file_regex, args.exclude_file_defaults)?;
     let extraction = TodoExtractor::with_exclude_file_regexes(exclude_file_regexes)
+        .include_hidden(args.hidden)
         .extract_from_directory(&args.path)?;
     check_change_request_todos(
         &extraction.references,

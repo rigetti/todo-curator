@@ -134,7 +134,15 @@ them. `check-invalid` needs no credentials at all. A token is also what keeps
 the install off GitHub's unauthenticated API rate limit, which can be as low as
 60 requests per hour per IP.
 
-Scanning commands (`check-*` and `search-ref`) exclude files matching
+Like `ripgrep`, scanning commands (`check-*` and `search-ref`) skip hidden files and directories
+(except for a top-level `.gitlab-ci.yml`).
+Pass `-.`/`--hidden`, or set `TODO_CURATOR_HIDDEN=true`, to search them too,
+e.g. to include `.github/workflows/`.
+The `.git` and `.jj` directories are skipped even then,
+unless one is passed as `--path`.
+In the action, the flag can be passed via `args`.
+
+Scanning commands also exclude files matching
 `\.lock$|^(relint.*\.ya?ml|mermaid.*\.js)$|(^|/)CHANGELOG\.md$` by default.
 Patterns match paths relative to the scanned directory. Repeat
 `--exclude-file-regex` to add multiple independently matched regexes, for
