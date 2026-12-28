@@ -190,17 +190,17 @@ async fn test_closed_github_issue() {
     );
 }
 
-/// Test that the tool correctly identifies a closed GitHub pull request in qcs-sdk-rust
-/// Uses rigetti/qcs-sdk-rust#1 which is a pull request, not an issue, and is closed
+/// Test that the tool correctly identifies a closed GitHub pull request in this repository
+/// Uses rigetti/todo-curator#42, which is a pull request, not an issue, and is closed
 #[tokio::test]
 #[cfg(feature = "test-integration-github")]
-async fn test_closed_github_pull_request_qcs_sdk_rust() {
+async fn test_closed_github_pull_request() {
     let _gh_token = std::env::var("GITHUB_TOKEN").expect("GITHUB_TOKEN must be set for this test");
 
     // Create a temporary test file with a TODO referencing a closed pull request
     let temp_dir = std::env::temp_dir();
-    let test_file = temp_dir.join("test_closed_github_pull_request_qcs_sdk_rust.rs");
-    std::fs::write(&test_file, "// TODO github.com/rigetti/qcs-sdk-rust#1:\n")
+    let test_file = temp_dir.join("test_closed_github_pull_request.rs");
+    std::fs::write(&test_file, "// TODO github.com/rigetti/todo-curator#42:\n")
         .expect("Failed to write test file");
 
     // Call check_closed_references directly
@@ -222,16 +222,16 @@ async fn test_closed_github_pull_request_qcs_sdk_rust() {
         "Should have exactly one closed pull request"
     );
 
-    // Verify the specific pull request is rigetti/qcs-sdk-rust#1
+    // Verify the specific pull request is rigetti/todo-curator#42
     let closed_issue = &result.closed[0];
     match &closed_issue.reference.kind {
         TodoReferenceKind::GitHubIssueOrPr { repo, number, .. } => {
             assert_eq!(
                 repo.as_deref(),
-                Some("rigetti/qcs-sdk-rust"),
-                "Should be rigetti/qcs-sdk-rust repo"
+                Some("rigetti/todo-curator"),
+                "Should be rigetti/todo-curator repo"
             );
-            assert_eq!(number, &1, "Should be issue #1");
+            assert_eq!(number, &42, "Should be pull request #42");
         }
         _ => panic!(
             "Expected GitHubIssueOrPr, got: {:?}",
