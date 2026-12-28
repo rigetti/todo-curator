@@ -2860,3 +2860,65 @@ fn test_rust_log_enables_debug_logs() {
         stderr
     );
 }
+
+/// Hidden files are searched only on request, and VCS internals never are.
+#[test_log::test]
+fn test_hidden_flag_searches_hidden_files_except_vcs_internals() {
+    let temp_dir = std::env::temp_dir().join(format!("todo_curator_hidden_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&temp_dir);
+    for file in [
+        "visible.rs",
+        ".hidden.rs",
+        ".github/workflow.yml",
+        ".git/hook",
+        ".jj/internal",
+        "nested/.git/hook",
+        "ignored.rs",
+        ".ignored-hidden.rs",
+    ] {
+        let path = temp_dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "# TODO(github.com/owner/repo#7)\n# FIXME\n").unwrap();
+    }
+
+    fs::write(temp_dir.join(".ignore"), "ignored.rs\n.ignored-hidden.rs\n").unwrap();
+
+    let run = |args: &[&str], hidden_env: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_todo-curator"));
+        command
+            .args(args)
+            .current_dir(&temp_dir)
+            .env_clear()
+            .env("HOME", &temp_dir)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        if let Some(value) = hidden_env {
+            command.env("TODO_CURATOR_HIDDEN", value);
+        }
+        String::from_utf8(command.output().unwrap().stdout).unwrap()
+    };
+
+    let cases: [(&[&str], Option<&str>, bool); 5] = [
+        (&[], None, false),
+        (&["--hidden"], None, true),
+        (&["-."], None, true),
+        (&[], Some("true"), true),
+        (&[], Some("false"), false),
+    ];
+    for subcommand in [
+        &["check-invalid"][..],
+        &["search-ref", "github.com/owner/repo#7"][..],
+    ] {
+        for (flags, hidden_env, expect_hidden) in cases {
+            let stdout = run(&[subcommand, flags].concat(), hidden_env);
+            let context = format!("{subcommand:?} {flags:?} {hidden_env:?}:\n{stdout}");
+            assert!(stdout.contains("visible.rs"), "{context}");
+            assert_eq!(stdout.contains(".hidden.rs"), expect_hidden, "{context}");
+            assert_eq!(stdout.contains("workflow.yml"), expect_hidden, "{context}");
+            assert!(!stdout.contains("hook"), "{context}");
+            assert!(!stdout.contains("internal"), "{context}");
+            assert!(!stdout.contains("ignored"), "{context}");
+        }
+    }
+
+    let _ = fs::remove_dir_all(&temp_dir);
+}
