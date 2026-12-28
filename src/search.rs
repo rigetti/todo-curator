@@ -62,7 +62,12 @@ pub fn search_refs_with_exclude_file_regexes(
     search_refs_with_extractor(path, queries, project_detection, &extractor, context)
 }
 
-fn search_refs_with_extractor(
+/// Finds references using the file selection of `extractor`.
+///
+/// # Errors
+///
+/// Fails if the tree cannot be walked.
+pub fn search_refs_with_extractor(
     path: &Path,
     queries: &[String],
     project_detection: &ProjectDetection,
